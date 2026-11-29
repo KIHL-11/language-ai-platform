@@ -242,6 +242,102 @@ def test_media_listing_refuses_an_unreadable_directory(tmp_path, monkeypatch):
         backup._media_listing(root)
 
 
+@pytest.mark.parametrize("schema_name", ["information_schema", "pg_catalog"])
+def test_backup_role_with_create_on_a_system_schema_is_refused(seeded, schema_name):
+    seeded.exec(sql.SQL("GRANT CREATE ON SCHEMA {} TO {}").format(
+        sql.Identifier(schema_name), sql.Identifier(seeded.backup)), dbname=seeded.database)
+    with psycopg.connect(seeded.dsn(seeded.database, seeded.backup)) as connection:
+        assert f"backup role can CREATE in schema {schema_name}" in backup.backup_role_problems(connection)
+    assert not backup.role_separation(seeded.dsn(seeded.database, seeded.owner), seeded.runtime,
+                                      seeded.backup)["ok"]
+
+
+@pytest.mark.parametrize("grant, expected", [
+    ("GRANT UPDATE ON private.records TO {role}", "backup role can UPDATE private.records"),
+    ("GRANT DELETE, TRUNCATE ON private.records TO {role}", "backup role can DELETE/TRUNCATE private.records"),
+    ("GRANT UPDATE (note) ON private.records TO {role}", "backup role has column-level UPDATE on private.records"),
+    ("GRANT INSERT (note) ON private.records TO PUBLIC", "backup role has column-level INSERT on private.records"),
+    ("GRANT UPDATE ON private.records TO PUBLIC", "backup role can UPDATE private.records"),
+    # information_schema tables are writable once granted (pg_catalog writes are masked by the
+    # server unless allow_system_table_mods, so they are not an effective privilege).
+    ("GRANT UPDATE ON information_schema.sql_features TO {role}",
+     "backup role can UPDATE information_schema.sql_features"),
+], ids=["table-update", "table-delete-truncate", "column-update", "public-column-insert", "public-table-update",
+     "system-schema-update"])
+def test_backup_role_write_grants_outside_public_are_refused(seeded, grant, expected):
+    seeded.exec("CREATE SCHEMA private", dbname=seeded.database)
+    seeded.exec("CREATE TABLE private.records (id int PRIMARY KEY, note text)", dbname=seeded.database)
+    seeded.exec(sql.SQL("GRANT USAGE ON SCHEMA private TO {}").format(sql.Identifier(seeded.backup)),
+                dbname=seeded.database)
+    seeded.exec(grant.format(role=seeded.backup), dbname=seeded.database)
+    with psycopg.connect(seeded.dsn(seeded.database, seeded.backup)) as connection:
+        problems = backup.backup_role_problems(connection)
+    assert expected in problems, problems
+
+
+def test_builtin_public_grants_on_system_views_are_not_mistaken_for_writes(seeded):
+    # PUBLIC holds UPDATE on pg_catalog.pg_settings by default; only grants beyond
+    # PUBLIC's baseline count in the system schemas.
+    with psycopg.connect(seeded.dsn(seeded.database, seeded.backup)) as connection:
+        assert backup.backup_role_problems(connection) == []
+
+
+OUT_OF_SCOPE = [
+    ("CREATE SCHEMA extra", "schema extra"),
+    ("CREATE TABLE public.extra (id int)", "relation public.extra (kind r)"),
+    ("CREATE VIEW public.items_view AS SELECT 1 AS one", "relation public.items_view (kind v)"),
+    ("CREATE SEQUENCE public.extra_seq", "relation public.extra_seq (kind S)"),
+    ("CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "function public.f"),
+    ("CREATE TYPE public.mood AS ENUM ('a')", "type public.mood"),
+    ("CREATE FUNCTION public.noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END' ;;"
+     " CREATE TRIGGER t_noop BEFORE UPDATE ON public.cloud_users FOR EACH ROW EXECUTE FUNCTION public.noop()",
+     "trigger cloud_users.t_noop"),
+    ("SELECT lo_create(424242)", "large object 424242"),
+    ("ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC", "default privileges"),
+]
+
+
+@pytest.mark.parametrize("statement, expected", OUT_OF_SCOPE, ids=[e for _, e in OUT_OF_SCOPE])
+def test_scope_detects_every_unsupported_object(seeded, statement, expected):
+    with psycopg.connect(seeded.superuser(seeded.database)) as connection:
+        tables = set(backup._public_tables(connection))
+        assert backup.unsupported_objects(connection, tables) == []
+    for part in statement.split(" ;; "):
+        seeded.exec(part, dbname=seeded.database)
+    with psycopg.connect(seeded.superuser(seeded.database)) as connection:
+        problems = backup.unsupported_objects(connection, set(backup._public_tables(connection)) - {"extra"})
+    assert any(p.startswith(expected) for p in problems), problems
+
+
+def test_backup_refuses_objects_outside_the_supported_scope(seeded, tmp_path):
+    _require_tools(seeded.base)
+    seeded.exec("CREATE SCHEMA side", dbname=seeded.database)
+    seeded.exec("CREATE TABLE side.notes (id int)", dbname=seeded.database)
+    with pytest.raises(backup.BackupRefused, match="outside the supported backup scope.*schema side"):
+        backup.create_backup(seeded.dsn(seeded.database, seeded.backup), seeded.media, tmp_path / "out",
+                             confirm_writes_frozen=True)
+    assert not any((tmp_path / "out").glob("*"))
+
+
+@pytest.mark.parametrize("statement, expected", [
+    ("CREATE SCHEMA app ;; CREATE TABLE app.records (id int)", "schema app"),
+    ("CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "function public.f"),
+    ("SELECT lo_create(515151)", "large object 515151"),
+    ("CREATE TYPE public.kind AS ENUM ('x')", "type public.kind"),
+], ids=["other-schema-table", "function", "large-object", "type"])
+def test_restore_refuses_a_target_with_any_user_object(seeded, tmp_path, statement, expected):
+    _require_tools(seeded.base)
+    result = backup.create_backup(seeded.dsn(seeded.database, seeded.backup), seeded.media, tmp_path / "out",
+                                  confirm_writes_frozen=True)
+    target = seeded.new_database("busy")
+    for part in statement.split(" ;; "):
+        seeded.exec(part, dbname=target)
+    with pytest.raises(backup.BackupRefused, match=f"not empty.*{expected}"):
+        backup.restore_backup(result.path, seeded.superuser(target), tmp_path / "m")
+    with psycopg.connect(seeded.superuser(target)) as connection:  # nothing was restored into it
+        assert connection.execute("SELECT to_regclass('public.cloud_users')").fetchone()[0] is None
+
+
 def test_backup_role_with_write_privilege_is_refused(seeded):
     seeded.exec(sql.SQL("GRANT DELETE ON cloud_users TO {}").format(sql.Identifier(seeded.backup)),
                 dbname=seeded.database)
