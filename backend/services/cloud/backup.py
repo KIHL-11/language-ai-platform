@@ -68,6 +68,41 @@ _SYSTEM_SCHEMA_SQL = (
 _NOT_SESSION_TEMP_SQL = (
     "(nspname NOT LIKE 'pg\\_temp\\_%%' AND nspname NOT LIKE 'pg\\_toast\\_temp\\_%%')")
 _USER_NAMESPACE_SQL = "(NOT " + _SYSTEM_SCHEMA_SQL + ")"
+# Per-database catalogs that hold user-creatable objects with an oid column.
+_OBJECT_CATALOGS = (
+    "pg_namespace", "pg_class", "pg_type", "pg_proc", "pg_constraint", "pg_trigger", "pg_rewrite",
+    "pg_policy", "pg_attrdef", "pg_extension", "pg_language", "pg_cast", "pg_collation", "pg_conversion",
+    "pg_operator", "pg_opclass", "pg_opfamily", "pg_amop", "pg_amproc", "pg_am", "pg_ts_config",
+    "pg_ts_dict", "pg_ts_parser", "pg_ts_template", "pg_foreign_data_wrapper", "pg_foreign_server",
+    "pg_user_mapping", "pg_event_trigger", "pg_publication", "pg_publication_rel",
+    "pg_publication_namespace", "pg_statistic_ext", "pg_default_acl", "pg_largeobject_metadata",
+    "pg_transform", "pg_subscription",
+)
+# pg_enum is not listed: enum labels always belong to an enum type, which pg_type
+# reports, and pg_describe_object does not support pg_enum.
+# (catalog, oid) of every object inside the supported scope for the named public tables.
+_ALLOWED_SCOPE_SQL = """
+WITH tables AS (
+    SELECT c.oid, c.reltoastrelid FROM pg_class c
+    WHERE c.relnamespace = 'public'::pg_catalog.regnamespace AND c.relkind IN ('r', 'p')
+      AND c.relname = ANY(%(names)s::text[])
+), rels AS (
+    SELECT oid FROM tables
+    UNION SELECT reltoastrelid FROM tables WHERE reltoastrelid <> 0
+    UNION SELECT i.indexrelid FROM pg_index i
+          WHERE i.indrelid IN (SELECT oid FROM tables UNION SELECT reltoastrelid FROM tables)
+), types AS (
+    SELECT t.oid FROM pg_type t WHERE t.typrelid IN (SELECT oid FROM rels)
+    UNION SELECT a.oid FROM pg_type a JOIN pg_type t ON a.typelem = t.oid
+          WHERE t.typrelid IN (SELECT oid FROM rels)
+)
+SELECT 'pg_class', oid FROM rels
+UNION ALL SELECT 'pg_type', oid FROM types
+UNION ALL SELECT 'pg_constraint', oid FROM pg_constraint WHERE conrelid IN (SELECT oid FROM tables)
+UNION ALL SELECT 'pg_policy', oid FROM pg_policy WHERE polrelid IN (SELECT oid FROM tables)
+UNION ALL SELECT 'pg_attrdef', oid FROM pg_attrdef WHERE adrelid IN (SELECT oid FROM tables)
+UNION ALL SELECT 'pg_trigger', oid FROM pg_trigger WHERE tgisinternal AND tgrelid IN (SELECT oid FROM tables)
+"""
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _SESSION_SETTINGS = (
     "SET TIME ZONE 'UTC'",
@@ -276,27 +311,25 @@ def role_problems_for_backup(connection, role: str) -> list[str]:
 
 
 def _write_privilege_problems(connection, role: str) -> list[str]:
-    """Table- and column-level write privileges of ``role`` on relations in every schema.
+    """Effective table- and column-level write privileges of ``role`` in every schema.
 
-    In user schemas every write privilege counts (a PUBLIC grant included: the
-    BYPASSRLS role could use it without any owner policy). In the system schemas
-    only privileges beyond PUBLIC's built-in baseline count, so standard grants
-    such as UPDATE on pg_catalog.pg_settings are not mistaken for a problem while
-    any grant made to the backup role itself is.
+    Every effective write privilege counts, however it was granted (directly, to
+    PUBLIC, through a membership), in user and system schemas alike. The only
+    exemption is the one write privilege a fresh PostgreSQL 16 database grants
+    on a system relation: UPDATE on pg_catalog.pg_settings, which only changes
+    the session's own settings. Writes to pg_catalog tables that the server
+    masks (no allow_system_table_mods) are not effective and so not reported.
     """
     rows = connection.execute(
         "SELECT n.nspname, c.relname, p.privilege, p.kind FROM pg_class c"
         " JOIN pg_namespace n ON n.oid = c.relnamespace"
         " CROSS JOIN (VALUES " + _PRIVILEGE_VALUES_SQL + ") AS p(privilege, kind)"
         " WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND " + _NOT_SESSION_TEMP_SQL.replace("nspname", "n.nspname") +
+        " AND NOT (c.oid = 'pg_catalog.pg_settings'::regclass AND p.privilege = 'UPDATE')"
         " AND CASE p.kind"
         "   WHEN 'table' THEN has_table_privilege(%(role)s, c.oid, p.privilege)"
-        "     AND NOT (" + _SYSTEM_SCHEMA_SQL.replace("nspname", "n.nspname") +
-        "              AND has_table_privilege('public', c.oid, p.privilege))"
         "   ELSE has_any_column_privilege(%(role)s, c.oid, p.privilege)"
         "     AND NOT has_table_privilege(%(role)s, c.oid, p.privilege)"
-        "     AND NOT (" + _SYSTEM_SCHEMA_SQL.replace("nspname", "n.nspname") +
-        "              AND has_any_column_privilege('public', c.oid, p.privilege))"
         " END ORDER BY 1, 2, 4 DESC, 3",
         {"role": role},
     ).fetchall()
@@ -385,68 +418,53 @@ def role_separation(admin_dsn: str, runtime_role: str, backup_role: str) -> dict
 
 
 def unsupported_objects(connection, expected_tables: set[str] | None) -> list[str]:
-    """Objects outside the supported backup scope (empty list: in scope).
+    """Every user-created database object outside the supported backup scope.
 
-    Supported scope: schema ``public`` holding exactly ``expected_tables`` with
-    their indexes, constraints and row level security policies; nothing else
-    the migrations do not create. Only that scope is fingerprinted, so anything
-    else could not be verified after a restore and is refused (fail closed):
-    other schemas, any other relation (views, sequences, composite types,
-    foreign tables...), functions, standalone types, extensions other than
-    plpgsql, triggers, rules, event triggers, large objects, publications,
-    foreign servers, default privileges and user-defined collations,
-    operators, conversions and text search objects.
+    Rule: initdb creates every built-in object with an OID below 16384
+    (FirstNormalObjectId); anything at or above it, in any per-database catalog
+    and in any schema (pg_catalog and information_schema included), was created
+    afterwards. Each such object must belong to the supported scope or it is
+    reported, and the caller fails closed.
 
-    With ``expected_tables=None`` the database must hold no user object at all:
-    the "new, empty database" a restore requires.
+    Supported scope: in schema ``public``, exactly ``expected_tables`` together
+    with their indexes, TOAST tables and indexes, row and array types,
+    constraints, column defaults, row level security policies and the internal
+    triggers PostgreSQL creates for foreign keys. Only that scope is fingerprinted,
+    so nothing else could be verified after a restore.
+
+    With ``expected_tables=None`` nothing user-created may exist at all: the new,
+    empty database a restore requires.
     """
-    expected = expected_tables or set()
-    user_ns = _USER_NAMESPACE_SQL.replace("nspname", "n.nspname")
+    names = sorted(expected_tables or ())
+    # Fixed search_path while checking: schema-qualified descriptions, and no
+    # user object can shadow a catalog function used below.
+    saved = connection.execute("SELECT current_setting('search_path')").fetchone()[0]
+    connection.execute("SET search_path = pg_catalog, pg_temp")
+    try:
+        return _unsupported_objects(connection, names)
+    finally:
+        connection.execute("SELECT set_config('search_path', %s, false)", (saved,))
+
+
+def _unsupported_objects(connection, names: list[str]) -> list[str]:
+    allowed = connection.execute(_ALLOWED_SCOPE_SQL, {"names": names}).fetchall()
+    allowed_set = {(row[0], row[1]) for row in allowed}
     problems: list[str] = []
-    for (name,) in connection.execute(
-        "SELECT nspname FROM pg_namespace n WHERE " + user_ns + " AND nspname <> 'public' ORDER BY 1"
-    ):
-        problems.append(f"schema {name}")
-    for schema, relation, kind, parent in connection.execute(
-        "SELECT n.nspname, c.relname, c.relkind::text, t.relname FROM pg_class c"
-        " JOIN pg_namespace n ON n.oid = c.relnamespace"
-        " LEFT JOIN pg_index i ON i.indexrelid = c.oid LEFT JOIN pg_class t ON t.oid = i.indrelid"
-        " WHERE " + user_ns + " ORDER BY 1, 2"
-    ):
-        in_scope = schema == "public" and (
-            (kind in ("r", "p") and relation in expected) or (kind in ("i", "I") and parent in expected))
-        if not in_scope:
-            problems.append(f"relation {schema}.{relation} (kind {kind})")
-    checks = (
-        ("function", "SELECT n.nspname || '.' || p.proname FROM pg_proc p"
-                     " JOIN pg_namespace n ON n.oid = p.pronamespace WHERE " + user_ns),
-        ("type", "SELECT n.nspname || '.' || t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace"
-                 " WHERE " + user_ns + " AND t.typrelid = 0 AND t.typelem = 0"),
-        ("extension", "SELECT extname FROM pg_extension WHERE extname <> 'plpgsql'"),
-        ("trigger", "SELECT c.relname || '.' || g.tgname FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid"
-                    " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT g.tgisinternal AND " + user_ns),
-        ("rule", "SELECT c.relname || '.' || r.rulename FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class"
-                 " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE " + user_ns + " AND c.relkind <> 'v'"),
-        ("event trigger", "SELECT evtname FROM pg_event_trigger"),
-        ("large object", "SELECT oid::text FROM pg_largeobject_metadata"),
-        ("publication", "SELECT pubname FROM pg_publication"),
-        ("foreign server", "SELECT srvname FROM pg_foreign_server"),
-        ("default privileges", "SELECT defaclrole::regrole::text FROM pg_default_acl"),
-        ("collation", "SELECT collname FROM pg_collation c JOIN pg_namespace n ON n.oid = c.collnamespace"
-                      " WHERE " + user_ns),
-        ("operator", "SELECT oprname FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace"
-                     " WHERE " + user_ns),
-        ("conversion", "SELECT conname FROM pg_conversion c JOIN pg_namespace n ON n.oid = c.connamespace"
-                       " WHERE " + user_ns),
-        ("text search configuration", "SELECT cfgname FROM pg_ts_config c JOIN pg_namespace n"
-                                      " ON n.oid = c.cfgnamespace WHERE " + user_ns),
-        ("text search dictionary", "SELECT dictname FROM pg_ts_dict d JOIN pg_namespace n"
-                                   " ON n.oid = d.dictnamespace WHERE " + user_ns),
-    )
-    for label, query in checks:
-        for (name,) in connection.execute(query):
-            problems.append(f"{label} {name}")
-    return problems
+    for catalog in _OBJECT_CATALOGS:
+        query = f"SELECT oid FROM pg_catalog.{catalog} WHERE oid >= 16384"
+        if catalog == "pg_subscription":
+            query += " AND subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        classid = "pg_largeobject" if catalog == "pg_largeobject_metadata" else catalog
+        for (objid,) in connection.execute(query):
+            if (classid, objid) in allowed_set:
+                continue
+            described = connection.execute(
+                "SELECT pg_describe_object(%s::regclass, %s, 0)", (f"pg_catalog.{classid}", objid)
+            ).fetchone()[0]
+            problems.append(described or f"{catalog} object {objid}")
+    if connection.execute("SELECT 1 FROM pg_seclabel LIMIT 1").fetchone():
+        problems.append("security labels")
+    return sorted(problems)
 
 
 def _require_rls_bypass(connection, purpose: str) -> None:
