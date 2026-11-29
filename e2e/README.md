@@ -1,8 +1,9 @@
 # Cloud browser E2E — Gate 2 (Draft / NOT RELEASE APPROVAL)
 
-## Current status (2026-11-28) — Gate 2: integration candidate, two database profiles
-- Under test: the exact integration candidate pinned in the sandbox workflow (`E2E_APP_SHA` + `E2E_APP_TREE`),
-  built on `E2E_APP_BASE_MAIN` and required to contain every head in `E2E_REQUIRED_HEADS` (#96, #97, #95, #101).
+## Current status (2026-11-29) — Gate 2: merged main, two database profiles
+- Under test: the exact commit pinned in the sandbox workflow (`E2E_APP_SHA` + `E2E_APP_TREE`), now main
+  `2f683ee` (tree `7d0c1f3`) after #96, #97, #95 and #101 were merged with merge commits. That tree is identical to
+  the r6 integration candidate `c8e864c` this gate passed before the merges. The pinned commit must be built on `E2E_APP_BASE_MAIN` and required to contain every head in `E2E_REQUIRED_HEADS` (#96, #97, #95, #101).
   The job fails, never skips, when main has moved past `E2E_APP_BASE_MAIN`, the commit or tree differs, or a
   required head is missing. Re-pin all four values together.
 - Matrix `db_profile`: `0009` (candidate code on a schema without Library RLS: deploy-before-migrate) and `0014`

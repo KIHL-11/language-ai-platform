@@ -11,9 +11,9 @@ permissions:
 # be the current main) and the PR heads it must contain. Re-pin all of them
 # together whenever main or any listed head moves.
 env:
-  E2E_APP_SHA: c8e864c8e3930163d1bd3c6be18f07200d765184
+  E2E_APP_SHA: 2f683ee39786c6a17119586943a28b35986c1550
   E2E_APP_TREE: 7d0c1f3e97fb6b3a95d95f24c650f643444c2a21
-  E2E_APP_BASE_MAIN: 22cc19c3359043ac928347100ff76ee0cd0a2a11
+  E2E_APP_BASE_MAIN: 2f683ee39786c6a17119586943a28b35986c1550
   # #96 Library RLS, #97 audio outbox, #95 lockfile, #101 backup tooling
   E2E_REQUIRED_HEADS: de1efb700fd4fe6ea9f7474057c1708545917a60 f2b7fee033e66aa26f2b58044b2d2c3a7bae39e8 03f62bd180e0543164c9df820f603c891872b136 a4d54523e5eb7b6a70e99e29ee4f1df7298cfe4d
 jobs:
