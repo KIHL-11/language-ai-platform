@@ -11,11 +11,11 @@ permissions:
 # be the current main) and the PR heads it must contain. Re-pin all of them
 # together whenever main or any listed head moves.
 env:
-  E2E_APP_SHA: 5951bf360ae9b7bbcae35fd808cda1f7f894f759
-  E2E_APP_TREE: d5c51699b59a9a62140561375be53666e56bb358
+  E2E_APP_SHA: fc9e706cee1630c116a57feca618d8cb84f72ee9
+  E2E_APP_TREE: 0e4a737f1dac1fc4ea5a95837dba80dd2bbb7cda
   E2E_APP_BASE_MAIN: 22cc19c3359043ac928347100ff76ee0cd0a2a11
   # #96 Library RLS, #97 audio outbox, #95 lockfile, #101 backup tooling
-  E2E_REQUIRED_HEADS: de1efb700fd4fe6ea9f7474057c1708545917a60 f2b7fee033e66aa26f2b58044b2d2c3a7bae39e8 03f62bd180e0543164c9df820f603c891872b136 6a213cdd21ad7644d920456026a6fd814c7568c2
+  E2E_REQUIRED_HEADS: de1efb700fd4fe6ea9f7474057c1708545917a60 f2b7fee033e66aa26f2b58044b2d2c3a7bae39e8 03f62bd180e0543164c9df820f603c891872b136 4baf3a6a8a9df0659d9913e27824191cd44c9ee9
 jobs:
   chromium:
     name: chromium (PostgreSQL ${{ matrix.db_profile }})
