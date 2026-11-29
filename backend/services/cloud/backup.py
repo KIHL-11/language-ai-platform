@@ -59,6 +59,15 @@ MANIFEST_SHA = "MANIFEST.sha256"
 ALLOWED_BACKUP_MEMBERSHIPS = frozenset({"pg_read_all_data"})
 WRITE_PRIVILEGES = ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 COLUMN_WRITE_PRIVILEGES = ("INSERT", "UPDATE", "REFERENCES")
+_PRIVILEGE_VALUES_SQL = ", ".join(
+    [f"('{p}', 'table')" for p in WRITE_PRIVILEGES] + [f"('{p}', 'column')" for p in COLUMN_WRITE_PRIVILEGES])
+# Schemas owned by the server itself, and the per-session temporary schemas.
+_SYSTEM_SCHEMA_SQL = (
+    "(nspname IN ('pg_catalog', 'information_schema') OR nspname LIKE 'pg\\_toast%%'"
+    " OR nspname LIKE 'pg\\_temp\\_%%')")
+_NOT_SESSION_TEMP_SQL = (
+    "(nspname NOT LIKE 'pg\\_temp\\_%%' AND nspname NOT LIKE 'pg\\_toast\\_temp\\_%%')")
+_USER_NAMESPACE_SQL = "(NOT " + _SYSTEM_SCHEMA_SQL + ")"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _SESSION_SETTINGS = (
     "SET TIME ZONE 'UTC'",
@@ -236,11 +245,13 @@ def role_problems_for_backup(connection, role: str) -> list[str]:
         "SELECT datdba = %s FROM pg_database WHERE datname = current_database()", (oid,)
     ).fetchone()[0]:
         problems.append("backup role owns the database")
+    # Every schema, system schemas included (pg_catalog, information_schema,
+    # pg_toast); only the per-session temporary schemas are left to the
+    # TEMPORARY check below.
     creatable = [
         r[0]
         for r in connection.execute(
-            "SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema')"
-            " AND nspname NOT LIKE 'pg\\_toast%%' AND nspname NOT LIKE 'pg\\_temp\\_%%'"
+            "SELECT nspname FROM pg_namespace WHERE " + _NOT_SESSION_TEMP_SQL +
             " AND has_schema_privilege(%s, oid, 'CREATE') ORDER BY 1",
             (role,),
         )
@@ -256,30 +267,50 @@ def role_problems_for_backup(connection, role: str) -> list[str]:
     ).fetchone()[0]:
         problems.append("backup role can create TEMPORARY tables (revoke TEMPORARY on the database from PUBLIC)")
     for table in _public_tables(connection):
-        qualified = f"public.{table}"
         if not connection.execute(
-            "SELECT has_table_privilege(%s, %s, 'SELECT')", (role, qualified)
+            "SELECT has_table_privilege(%s, %s, 'SELECT')", (role, f"public.{table}")
         ).fetchone()[0]:
             problems.append(f"backup role cannot SELECT {table}")
-        writable = [
-            privilege
-            for privilege in WRITE_PRIVILEGES
-            if connection.execute(
-                "SELECT has_table_privilege(%s, %s, %s)", (role, qualified, privilege)
-            ).fetchone()[0]
-        ]
-        # Column-level grants (e.g. GRANT UPDATE (col)) do not show in the table-level check.
-        column_writable = [
-            privilege
-            for privilege in COLUMN_WRITE_PRIVILEGES
-            if privilege not in writable and connection.execute(
-                "SELECT has_any_column_privilege(%s, %s, %s)", (role, qualified, privilege)
-            ).fetchone()[0]
-        ]
-        if writable:
-            problems.append(f"backup role can {'/'.join(writable)} {table}")
-        if column_writable:
-            problems.append(f"backup role has column-level {'/'.join(column_writable)} on {table}")
+    problems.extend(_write_privilege_problems(connection, role))
+    return problems
+
+
+def _write_privilege_problems(connection, role: str) -> list[str]:
+    """Table- and column-level write privileges of ``role`` on relations in every schema.
+
+    In user schemas every write privilege counts (a PUBLIC grant included: the
+    BYPASSRLS role could use it without any owner policy). In the system schemas
+    only privileges beyond PUBLIC's built-in baseline count, so standard grants
+    such as UPDATE on pg_catalog.pg_settings are not mistaken for a problem while
+    any grant made to the backup role itself is.
+    """
+    rows = connection.execute(
+        "SELECT n.nspname, c.relname, p.privilege, p.kind FROM pg_class c"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " CROSS JOIN (VALUES " + _PRIVILEGE_VALUES_SQL + ") AS p(privilege, kind)"
+        " WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND " + _NOT_SESSION_TEMP_SQL.replace("nspname", "n.nspname") +
+        " AND CASE p.kind"
+        "   WHEN 'table' THEN has_table_privilege(%(role)s, c.oid, p.privilege)"
+        "     AND NOT (" + _SYSTEM_SCHEMA_SQL.replace("nspname", "n.nspname") +
+        "              AND has_table_privilege('public', c.oid, p.privilege))"
+        "   ELSE has_any_column_privilege(%(role)s, c.oid, p.privilege)"
+        "     AND NOT has_table_privilege(%(role)s, c.oid, p.privilege)"
+        "     AND NOT (" + _SYSTEM_SCHEMA_SQL.replace("nspname", "n.nspname") +
+        "              AND has_any_column_privilege('public', c.oid, p.privilege))"
+        " END ORDER BY 1, 2, 4 DESC, 3",
+        {"role": role},
+    ).fetchall()
+    grouped: dict[tuple[str, str, str], list[str]] = {}
+    for schema, relation, privilege, kind in rows:
+        grouped.setdefault((schema, relation, kind), []).append(privilege)
+    problems = []
+    for (schema, relation, kind), privileges in grouped.items():
+        name = relation if schema == "public" else f"{schema}.{relation}"
+        ordered = [p for p in (WRITE_PRIVILEGES if kind == "table" else COLUMN_WRITE_PRIVILEGES) if p in privileges]
+        if kind == "table":
+            problems.append(f"backup role can {'/'.join(ordered)} {name}")
+        else:
+            problems.append(f"backup role has column-level {'/'.join(ordered)} on {name}")
     return problems
 
 
@@ -351,6 +382,71 @@ def role_separation(admin_dsn: str, runtime_role: str, backup_role: str) -> dict
             failures.append("tables are not owned by exactly one migration owner role")
         return {"ok": not failures, "table_owners": owners, "runtime_role": runtime_role,
                 "backup_role": backup_role, "failures": failures}
+
+
+def unsupported_objects(connection, expected_tables: set[str] | None) -> list[str]:
+    """Objects outside the supported backup scope (empty list: in scope).
+
+    Supported scope: schema ``public`` holding exactly ``expected_tables`` with
+    their indexes, constraints and row level security policies; nothing else
+    the migrations do not create. Only that scope is fingerprinted, so anything
+    else could not be verified after a restore and is refused (fail closed):
+    other schemas, any other relation (views, sequences, composite types,
+    foreign tables...), functions, standalone types, extensions other than
+    plpgsql, triggers, rules, event triggers, large objects, publications,
+    foreign servers, default privileges and user-defined collations,
+    operators, conversions and text search objects.
+
+    With ``expected_tables=None`` the database must hold no user object at all:
+    the "new, empty database" a restore requires.
+    """
+    expected = expected_tables or set()
+    user_ns = _USER_NAMESPACE_SQL.replace("nspname", "n.nspname")
+    problems: list[str] = []
+    for (name,) in connection.execute(
+        "SELECT nspname FROM pg_namespace n WHERE " + user_ns + " AND nspname <> 'public' ORDER BY 1"
+    ):
+        problems.append(f"schema {name}")
+    for schema, relation, kind, parent in connection.execute(
+        "SELECT n.nspname, c.relname, c.relkind::text, t.relname FROM pg_class c"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " LEFT JOIN pg_index i ON i.indexrelid = c.oid LEFT JOIN pg_class t ON t.oid = i.indrelid"
+        " WHERE " + user_ns + " ORDER BY 1, 2"
+    ):
+        in_scope = schema == "public" and (
+            (kind in ("r", "p") and relation in expected) or (kind in ("i", "I") and parent in expected))
+        if not in_scope:
+            problems.append(f"relation {schema}.{relation} (kind {kind})")
+    checks = (
+        ("function", "SELECT n.nspname || '.' || p.proname FROM pg_proc p"
+                     " JOIN pg_namespace n ON n.oid = p.pronamespace WHERE " + user_ns),
+        ("type", "SELECT n.nspname || '.' || t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace"
+                 " WHERE " + user_ns + " AND t.typrelid = 0 AND t.typelem = 0"),
+        ("extension", "SELECT extname FROM pg_extension WHERE extname <> 'plpgsql'"),
+        ("trigger", "SELECT c.relname || '.' || g.tgname FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid"
+                    " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT g.tgisinternal AND " + user_ns),
+        ("rule", "SELECT c.relname || '.' || r.rulename FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class"
+                 " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE " + user_ns + " AND c.relkind <> 'v'"),
+        ("event trigger", "SELECT evtname FROM pg_event_trigger"),
+        ("large object", "SELECT oid::text FROM pg_largeobject_metadata"),
+        ("publication", "SELECT pubname FROM pg_publication"),
+        ("foreign server", "SELECT srvname FROM pg_foreign_server"),
+        ("default privileges", "SELECT defaclrole::regrole::text FROM pg_default_acl"),
+        ("collation", "SELECT collname FROM pg_collation c JOIN pg_namespace n ON n.oid = c.collnamespace"
+                      " WHERE " + user_ns),
+        ("operator", "SELECT oprname FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace"
+                     " WHERE " + user_ns),
+        ("conversion", "SELECT conname FROM pg_conversion c JOIN pg_namespace n ON n.oid = c.connamespace"
+                       " WHERE " + user_ns),
+        ("text search configuration", "SELECT cfgname FROM pg_ts_config c JOIN pg_namespace n"
+                                      " ON n.oid = c.cfgnamespace WHERE " + user_ns),
+        ("text search dictionary", "SELECT dictname FROM pg_ts_dict d JOIN pg_namespace n"
+                                   " ON n.oid = d.dictnamespace WHERE " + user_ns),
+    )
+    for label, query in checks:
+        for (name,) in connection.execute(query):
+            problems.append(f"{label} {name}")
+    return problems
 
 
 def _require_rls_bypass(connection, purpose: str) -> None:
@@ -580,6 +676,11 @@ def create_backup(
         tables = _public_tables(connection)
         if set(tables) != expected_tables(versions):
             raise BackupRefused("Live tables differ from the applied migration versions")
+        outside = unsupported_objects(connection, set(tables))
+        if outside:
+            raise BackupRefused(
+                "Objects outside the supported backup scope (they could not be verified after a restore): "
+                + "; ".join(outside[:10]) + ("; ..." if len(outside) > 10 else ""))
         fingerprints = table_fingerprints(connection, tables)
         ledger = _ledger(connection)
         assets, outbox = _media_rows(connection)
@@ -730,11 +831,11 @@ def restore_backup(
         _require_rls_bypass(connection, "restore")
         if _server_major(connection) != manifest["server_major"]:
             raise BackupRefused("The target server's major version differs from the backup")
-        if connection.execute(
-            "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-            " WHERE n.nspname = 'public' LIMIT 1"
-        ).fetchone():
-            raise BackupRefused("The target database is not empty; restore only into a new database")
+        existing = unsupported_objects(connection, None)
+        if existing:
+            raise BackupRefused(
+                "The target database is not empty; restore only into a new database ("
+                + "; ".join(existing[:10]) + ("; ..." if len(existing) > 10 else "") + ")")
         database = connection.execute("SELECT current_database()").fetchone()[0]
 
     step = time.monotonic()
@@ -769,6 +870,9 @@ def restore_backup(
         tables = _public_tables(connection)
         if set(tables) != set(manifest["tables"]):
             raise BackupInvalid("Restored tables differ from the manifest")
+        outside = unsupported_objects(connection, set(tables))
+        if outside:
+            raise BackupInvalid("The restore created objects outside the supported scope: " + "; ".join(outside[:10]))
         fingerprints = table_fingerprints(connection, tables)
         mismatched = sorted(t for t in tables if fingerprints[t] != manifest["tables"][t])
         if mismatched:

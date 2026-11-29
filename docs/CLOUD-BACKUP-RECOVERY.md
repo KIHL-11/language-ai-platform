@@ -31,7 +31,7 @@
 |---|---|---|---|
 | 迁移角色（table owner，例如 `lap_owner`） | `cloud_db.py apply`、`grant-runtime` | 拥有全部表；不给应用使用 | `check-roles`：所有表只有这一个 owner |
 | 运行时角色（例如 `lap_app`） | 应用连接 | 不能是 SUPERUSER；不能有 BYPASSRLS、CREATEROLE、CREATEDB、REPLICATION；没有任何成员关系；不拥有任何对象；只有权限表中的权限 | `cloud_db.py preflight`（已有），`check-roles` |
-| **备份角色**（例如 `lap_backup`） | `cloud_backup.py backup` | **BYPASSRLS**；不能是 SUPERUSER；不能有 CREATEROLE、CREATEDB、REPLICATION；INHERIT；成员关系**只允许** `pg_read_all_data`；不拥有任何对象；对所有表都**没有** INSERT、UPDATE、DELETE、TRUNCATE、REFERENCES、TRIGGER 权限，也没有列级的 INSERT、UPDATE、REFERENCES 授权；在任何 schema 中都没有 CREATE 权限，在数据库上也没有 CREATE 和 TEMPORARY 权限；能 SELECT 所有表 | 每次备份之前，都用当前连接重新检查。任何一项不满足就拒绝，不会写出任何文件 |
+| **备份角色**（例如 `lap_backup`） | `cloud_backup.py backup` | **BYPASSRLS**；不能是 SUPERUSER；不能有 CREATEROLE、CREATEDB、REPLICATION；INHERIT；成员关系**只允许** `pg_read_all_data`；不拥有任何对象；**在所有 schema 的所有表、视图和外部表上**，都没有 INSERT、UPDATE、DELETE、TRUNCATE、REFERENCES、TRIGGER 权限，也没有列级的 INSERT、UPDATE、REFERENCES 授权（系统 schema 中只计算 PUBLIC 内置权限以外的部分）；**在所有 schema 中都没有 CREATE 权限**，包括 `pg_catalog`、`information_schema`、`pg_toast`；在数据库上也没有 CREATE 和 TEMPORARY 权限；能 SELECT `public` 中的所有表 | 每次备份之前，都用当前连接重新检查。任何一项不满足就拒绝，不会写出任何文件 |
 | 恢复角色（超级用户，或者托管平台的管理员） | `cloud_backup.py restore`，**只用于新建的空数据库** | 能按原来的 owner 和授权重建对象；能绕过 RLS，否则既无法写入 FORCE RLS 的表，也无法校验 | 不能绕过 RLS 的话，工具拒绝执行 |
 
 **备份角色的凭据**：
@@ -68,6 +68,27 @@ python scripts/cloud_backup.py check-roles --runtime-role lap_app --backup-role 
 如果两者都没有，这个平台就不满足 G-BKP。
 
 ## 3. 备份
+
+### 支持的范围
+
+只有以下对象会被备份、记录摘要，并在恢复后逐一核对：
+- schema `public` 中，迁移创建的那些表；
+- 这些表的索引、约束和 RLS policy。
+
+遇到范围以外的对象，**备份会被拒绝**（fail closed），并列出这些对象。因为它们无法在恢复之后得到校验，所以不能被当作“已经备份”：
+- 其他 schema；
+- 其他关系，例如额外的表、视图、序列、复合类型、外部表；
+- 函数；
+- 独立定义的类型；
+- 除 plpgsql 以外的扩展；
+- 触发器和 rule；
+- event trigger；
+- 大对象；
+- publication；
+- 外部服务器；
+- default privileges；
+- 用户自定义的 collation、operator、conversion 和全文检索对象。
+
 
 1. **停止写入**：停止应用，或者进入维护模式。只有在没有任何写入时，数据库与媒体文件才是一致的。工具要求显式传入 `--confirm-writes-frozen`。另外，在复制媒体的前后各列一次目录，有任何变化就丢弃这次备份。
 2. 执行：
@@ -126,7 +147,7 @@ python scripts/cloud_backup.py restore --backup /backups/cloud-backup-<...> --ta
 工具依次执行：
 - 先执行完整的校验（§4）；
 - 拒绝以下情况：
-  - 目标数据库中 public schema 已经有任何表；
+  - 目标数据库中已经有**任何**用户对象。判断依据与“支持的范围”使用同一份清单，覆盖整个数据库，而不只看 public；新建数据库中只有基线对象（public schema 和 plpgsql）；
   - 目标媒体目录不是空的；
   - 目标媒体目录与线上媒体目录有包含关系；
   - 恢复角色不能绕过 RLS；
@@ -134,6 +155,7 @@ python scripts/cloud_backup.py restore --backup /backups/cloud-backup-<...> --ta
 - 执行 `pg_restore --exit-on-error --single-transaction`；
 - 把媒体先复制到 staging 目录，逐个校验后再改名；
 - **逐表重新计算行数和内容摘要，与 manifest 对比**，任何一张表不同都会失败，并给出表名；版本记录也必须完全一致；所有 READY 媒体记录都必须在新的媒体目录中找到对应文件，大小和哈希一致。
+- 恢复出来的数据库中，不能有支持范围以外的对象。
 
 恢复之后、启动应用之前：
 
