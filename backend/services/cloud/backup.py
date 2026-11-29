@@ -78,6 +78,31 @@ _OBJECT_CATALOGS = (
     "pg_publication_namespace", "pg_statistic_ext", "pg_default_acl", "pg_largeobject_metadata",
     "pg_transform", "pg_subscription",
 )
+# Predicates selecting session-temporary namespaces or objects living in them.
+_TEMP_NAMESPACE_OIDS = (
+    "(SELECT oid FROM pg_catalog.pg_namespace WHERE nspname LIKE 'pg\\_temp\\_%' OR nspname LIKE 'pg\\_toast\\_temp\\_%')")
+_TEMP_RELATION_OIDS = "(SELECT oid FROM pg_catalog.pg_class WHERE relnamespace IN " + _TEMP_NAMESPACE_OIDS + ")"
+_SESSION_TEMP_FILTERS = {
+    "pg_namespace": "oid IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_class": "relnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_type": "typnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_proc": "pronamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_constraint": "connamespace IN " + _TEMP_NAMESPACE_OIDS + " OR conrelid IN " + _TEMP_RELATION_OIDS,
+    "pg_trigger": "tgrelid IN " + _TEMP_RELATION_OIDS,
+    "pg_rewrite": "ev_class IN " + _TEMP_RELATION_OIDS,
+    "pg_policy": "polrelid IN " + _TEMP_RELATION_OIDS,
+    "pg_attrdef": "adrelid IN " + _TEMP_RELATION_OIDS,
+    "pg_statistic_ext": "stxnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_collation": "collnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_conversion": "connamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_operator": "oprnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_opclass": "opcnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_opfamily": "opfnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_ts_config": "cfgnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_ts_dict": "dictnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_ts_parser": "prsnamespace IN " + _TEMP_NAMESPACE_OIDS,
+    "pg_ts_template": "tmplnamespace IN " + _TEMP_NAMESPACE_OIDS,
+}
 # pg_enum is not listed: enum labels always belong to an enum type, which pg_type
 # reports, and pg_describe_object does not support pg_enum.
 # (catalog, oid) of every object inside the supported scope for the named public tables.
@@ -423,7 +448,10 @@ def unsupported_objects(connection, expected_tables: set[str] | None) -> list[st
     Rule: initdb creates every built-in object with an OID below 16384
     (FirstNormalObjectId); anything at or above it, in any per-database catalog
     and in any schema (pg_catalog and information_schema included), was created
-    afterwards. Each such object must belong to the supported scope or it is
+    afterwards. Large objects are checked whatever their OID (callers may choose
+    it, and none are built in). Session-temporary namespaces (pg_temp_N,
+    pg_toast_temp_N) and their contents are skipped: they persist after any
+    temporary-table use and are never part of a dump. Each such object must belong to the supported scope or it is
     reported, and the caller fails closed.
 
     Supported scope: in schema ``public``, exactly ``expected_tables`` together
@@ -451,9 +479,18 @@ def _unsupported_objects(connection, names: list[str]) -> list[str]:
     allowed_set = {(row[0], row[1]) for row in allowed}
     problems: list[str] = []
     for catalog in _OBJECT_CATALOGS:
-        query = f"SELECT oid FROM pg_catalog.{catalog} WHERE oid >= 16384"
+        if catalog == "pg_largeobject_metadata":
+            # Callers may choose a large object's OID (lo_create(1234)) and there are
+            # no built-in large objects, so every one counts whatever its OID.
+            query = "SELECT oid FROM pg_catalog.pg_largeobject_metadata"
+        else:
+            query = f"SELECT oid FROM pg_catalog.{catalog} WHERE oid >= 16384"
         if catalog == "pg_subscription":
             query += " AND subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        if catalog in _SESSION_TEMP_FILTERS:
+            # pg_temp_N / pg_toast_temp_N persist after any session used a temporary
+            # table, and session-temporary objects are never part of a dump.
+            query += " AND NOT (" + _SESSION_TEMP_FILTERS[catalog] + ")"
         classid = "pg_largeobject" if catalog == "pg_largeobject_metadata" else catalog
         for (objid,) in connection.execute(query):
             if (classid, objid) in allowed_set:

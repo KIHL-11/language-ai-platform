@@ -299,6 +299,8 @@ OUT_OF_SCOPE = [
      " CREATE TRIGGER t_noop BEFORE UPDATE ON public.cloud_users FOR EACH ROW EXECUTE FUNCTION public.noop()",
      "trigger t_noop on table public.cloud_users"),
     ("SELECT lo_create(424242)", "large object 424242"),
+    # Codex P2 4732586804/4732587965: a caller-chosen OID below FirstNormalObjectId.
+    ("SELECT lo_from_bytea(1234, '\\x01'::bytea)", "large object 1234"),
     ("ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC", "default privileges"),
     # Codex P2 4732524973: user objects inside system schemas are not baseline.
     ("CREATE TABLE information_schema.extra (id int)", "table information_schema.extra"),
@@ -336,6 +338,30 @@ def test_scope_detects_every_unsupported_object(seeded, statement, expected):
     assert any(p.startswith(expected) for p in problems), problems
 
 
+def test_session_temporary_objects_do_not_block_backup(seeded, tmp_path):
+    # Codex P2 4732587970: pg_temp_N / pg_toast_temp_N persist after any temporary
+    # table use; live or leftover session-temporary objects are not dump content.
+    with psycopg.connect(seeded.superuser(seeded.database)) as connection:
+        tables = set(backup._public_tables(connection))
+    live = psycopg.connect(seeded.superuser(seeded.database), autocommit=True)
+    try:
+        live.execute("CREATE TEMP TABLE scratch_live (id int PRIMARY KEY, note text DEFAULT 'x')")
+        with psycopg.connect(seeded.superuser(seeded.database)) as connection:
+            assert backup.unsupported_objects(connection, tables) == []
+    finally:
+        live.close()
+    with psycopg.connect(seeded.superuser(seeded.database)) as connection:
+        leftover = connection.execute(
+            "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'pg\\_temp\\_%'").fetchone()[0]
+        assert leftover >= 1  # the namespace stays behind after the session ended
+        assert backup.unsupported_objects(connection, tables) == []
+        assert backup.unsupported_objects(connection, None) != []  # the real tables still count
+    _require_tools(seeded.base)
+    result = backup.create_backup(seeded.dsn(seeded.database, seeded.backup), seeded.media, tmp_path / "out",
+                                  confirm_writes_frozen=True)
+    assert result.tables == len(tables)
+
+
 def test_backup_refuses_objects_outside_the_supported_scope(seeded, tmp_path):
     _require_tools(seeded.base)
     seeded.exec("CREATE SCHEMA side", dbname=seeded.database)
@@ -350,6 +376,7 @@ def test_backup_refuses_objects_outside_the_supported_scope(seeded, tmp_path):
     ("CREATE SCHEMA app ;; CREATE TABLE app.records (id int)", "schema app"),
     ("CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "function public.f"),
     ("SELECT lo_create(515151)", "large object 515151"),
+    ("SELECT lo_create(1234)", "large object 1234"),
     ("CREATE TYPE public.kind AS ENUM ('x')", "type public.kind"),
     ("CREATE TABLE information_schema.extra (id int)", "table information_schema.extra"),
     ("CREATE FOREIGN DATA WRAPPER leftover", "foreign-data wrapper leftover"),
@@ -360,7 +387,7 @@ def test_backup_refuses_objects_outside_the_supported_scope(seeded, tmp_path):
      " END = prsd_end, LEXTYPES = prsd_lextype)", "text search parser public.leftover_parser"),
     ("CREATE TEXT SEARCH TEMPLATE public.leftover_template (LEXIZE = dsimple_lexize)",
      "text search template public.leftover_template"),
-], ids=["other-schema-table", "function", "large-object", "type", "information-schema-table", "fdw",
+], ids=["other-schema-table", "function", "large-object", "large-object-low-oid", "type", "information-schema-table", "fdw",
         "subscription", "cast", "ts-parser", "ts-template"])
 def test_restore_refuses_a_target_with_any_user_object(seeded, tmp_path, statement, expected):
     _require_tools(seeded.base)

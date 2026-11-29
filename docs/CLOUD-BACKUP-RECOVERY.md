@@ -81,6 +81,9 @@ python scripts/cloud_backup.py check-roles --runtime-role lap_app --backup-role 
 **判断规则**：initdb 创建的内置对象，OID 都小于 16384（`FirstNormalObjectId`）。
 - 在每个库级 catalog 中，凡是 OID ≥ 16384 的对象，都是后来创建的。范围包括所有 schema，`pg_catalog` 和 `information_schema` 也不例外。
 - 这样的对象，只要不在上面的支持范围内，**备份就会被拒绝**（fail closed），并用 `pg_describe_object` 列出这些对象。
+- **两个例外**：
+  - 大对象不论 OID 大小都要检查。调用者可以自己指定大对象的 OID（例如 `lo_create(1234)`），而且系统没有内置的大对象；
+  - 会话临时 schema（`pg_temp_N`、`pg_toast_temp_N`）以及其中的对象会被跳过。只要用过临时表，这些 schema 就会一直留着，而临时对象本来就不会进入 dump。
 - 涉及的 catalog 包括：schema、关系、类型、函数、约束、触发器、rule、policy、列默认值、扩展、过程语言、cast、collation、conversion、operator、operator class 和 family、access method、全文检索的 config、dictionary、parser 和 template、FDW、外部服务器、user mapping、event trigger、publication、subscription、扩展统计、default privileges、大对象、transform，以及 security label。
 
 1. **停止写入**：停止应用，或者进入维护模式。只有在没有任何写入时，数据库与媒体文件才是一致的。工具要求显式传入 `--confirm-writes-frozen`。另外，在复制媒体的前后各列一次目录，有任何变化就丢弃这次备份。
