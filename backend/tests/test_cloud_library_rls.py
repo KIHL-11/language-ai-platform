@@ -92,13 +92,54 @@ def test_lrls_2_repository_owner_correctness_under_runtime_role(library):
     assert library.db.scalar("SELECT count(*) FROM cloud_library_items WHERE owner_user_id=%s", (OWNER_B,)) == 1
 
 
+def _seed_pending_outbox(library, item_id: str):
+    """Insert one real pending row as owner A using the least-privilege role."""
+    cleanup_id = str(uuid.uuid4())
+    object_key = f"owners/{'a' * 64}/library/{item_id}/audio-{uuid.uuid4().hex}.mp3"
+    assert _as(
+        library.dsn, OWNER_A,
+        "INSERT INTO cloud_media_cleanup_outbox (cleanup_id, owner_user_id, library_item_id, object_key,"
+        " status, attempt_count, created_at, updated_at) VALUES (%s, %s, %s, %s, 'pending', 0, %s, %s)",
+        (cleanup_id, OWNER_A, item_id, object_key, NOW, NOW),
+    ) == 1
+    return (cleanup_id, OWNER_A, item_id, object_key, "pending", 0, NOW, NOW)
+
+
+def _outbox_rows(dsn: str, owner: str | None):
+    return _as(dsn, owner,
+               "SELECT cleanup_id::text, owner_user_id, library_item_id::text, object_key,"
+               " status, attempt_count, created_at, updated_at FROM cloud_media_cleanup_outbox")
+
+
+def _assert_outbox_cross_owner_blocked(dsn: str, operation: str):
+    # No owner predicate: the database policy, not the query, must isolate A's row.
+    if operation == "select":
+        assert _outbox_rows(dsn, OWNER_B) == [], "outbox select crossed owner boundary"
+    elif operation == "update":
+        assert _as(dsn, OWNER_B,
+                   "UPDATE cloud_media_cleanup_outbox SET attempt_count = attempt_count + 1") == 0, (
+            "outbox update crossed owner boundary")
+    elif operation == "delete":
+        assert _as(dsn, OWNER_B, "DELETE FROM cloud_media_cleanup_outbox") == 0, (
+            "outbox delete crossed owner boundary")
+    else:
+        raise ValueError(f"Unknown outbox operation: {operation}")
+
+
 # LRLS-3: even SQL that forgets the owner predicate cannot cross owners.
 def test_lrls_3_database_blocks_cross_owner_sql_without_predicates(library):
     a = library.repo.create_for_owner(OWNER_A, lesson(id="lesson-a"))
     library.repo.put_audio_for_owner(OWNER_A, a.id, filename="a.mp3", content_type="audio/mpeg", content=AUDIO)
     dsn = library.dsn
+    expected_outbox = _seed_pending_outbox(library, a.id)
+    # A positive control prevents an empty table (or an over-restrictive policy)
+    # from passing the cross-owner checks.
+    assert _outbox_rows(dsn, OWNER_A) == [expected_outbox]
     for table in schema.LIBRARY_RLS_TABLES:
         assert _as(dsn, OWNER_B, f"SELECT owner_user_id FROM {table}") == []
+    for operation in ("select", "update", "delete"):
+        _assert_outbox_cross_owner_blocked(dsn, operation)
+    assert _outbox_rows(dsn, OWNER_A) == [expected_outbox]
     assert len(_as(dsn, OWNER_A, "SELECT item_id FROM cloud_library_items")) == 1
     assert _as(dsn, OWNER_B, "UPDATE cloud_library_items SET revision = revision + 1") == 0
     assert _as(dsn, OWNER_B, "DELETE FROM cloud_library_items") == 0
@@ -117,6 +158,26 @@ def test_lrls_3_database_blocks_cross_owner_sql_without_predicates(library):
             " %s, 'pending', 0, now(), now())",
             (OWNER_A, a.id, f"owners/{'0' * 64}/library/{a.id}/audio-{'0' * 32}.mp3"))
     assert library.db.scalar("SELECT count(*) FROM cloud_library_items") == 1
+    # The rejected forged INSERT must not change the seeded row either.
+    assert _outbox_rows(dsn, OWNER_A) == [expected_outbox]
+
+
+# LRLS-3b: exercise the actual behavioural assertions against a deliberately
+# permissive outbox policy. Each parameter gets its own disposable database so
+# a successful mutant UPDATE/DELETE cannot contaminate another operation.
+@pytest.mark.parametrize("operation", ["select", "update", "delete"])
+def test_lrls_3b_outbox_assertions_reject_permissive_policy(library, operation):
+    a = library.repo.create_for_owner(OWNER_A, lesson(id="lesson-a"))
+    expected_outbox = _seed_pending_outbox(library, a.id)
+    assert _outbox_rows(library.dsn, OWNER_A) == [expected_outbox]
+    _assert_outbox_cross_owner_blocked(library.dsn, operation)
+
+    # Mutation only in this throwaway fixture database; no SQL file is changed.
+    library.db.execute(
+        "ALTER POLICY cloud_media_cleanup_owner_policy ON cloud_media_cleanup_outbox"
+        " USING (true) WITH CHECK (true)")
+    with pytest.raises(AssertionError, match=f"outbox {operation} crossed owner boundary"):
+        _assert_outbox_cross_owner_blocked(library.dsn, operation)
 
 
 # LRLS-4: without an owner context nothing is visible or writable (fail closed),
