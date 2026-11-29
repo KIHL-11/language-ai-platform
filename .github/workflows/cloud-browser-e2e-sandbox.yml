@@ -1,25 +1,102 @@
 name: Disposable Cloud Chromium E2E (no deployment)
+# Permanent, exact-version release gate. Nothing is pinned in this file: every
+# run resolves WHAT it certifies from the live repository and proves it again
+# at the start and at the end.
+#   push to main        -> main itself (exact pushed commit, must still be main)
+#   pull_request        -> the PR head merged --no-ff into the CURRENT main tip
+#   workflow_dispatch   -> target "main", one PR number, or several PR numbers
+#                          merged in order (an integration candidate); optional
+#                          expected main / heads turn a stale baseline into a failure
+# The candidate commit is rebuilt deterministically in every job and must equal
+# the resolved commit and tree. Only the final "Browser E2E gate (0009 + 0014)"
+# check is meant to be read or required; it fails on skipped, cancelled, stale
+# or incomplete runs. Synthetic data only, loopback services, no secrets.
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
-    paths: ['e2e/**', '.github/workflows/cloud-browser-e2e-sandbox.yml']
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "'main', a PR number, or PR numbers merged in order (e.g. '104' or '96 97')"
+        required: true
+        default: main
+      expected_main:
+        description: 'Optional exact main SHA this run must start from'
+        required: false
+        default: ''
+      expected_heads:
+        description: 'Optional exact PR head SHAs (space separated, same order as target)'
+        required: false
+        default: ''
 permissions:
   contents: read
+  pull-requests: read
+concurrency:
+  group: release-gate-e2e-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.target }}
+  # A superseded run is cancelled, and a cancelled run never reports a pass.
+  cancel-in-progress: true
 
-# Exact integration candidate under test. Every value is checked at run time:
-# the candidate's commit and tree, the main it was built on (which must still
-# be the current main) and the PR heads it must contain. Re-pin all of them
-# together whenever main or any listed head moves.
-env:
-  E2E_APP_SHA: 2f683ee39786c6a17119586943a28b35986c1550
-  E2E_APP_TREE: 7d0c1f3e97fb6b3a95d95f24c650f643444c2a21
-  E2E_APP_BASE_MAIN: 2f683ee39786c6a17119586943a28b35986c1550
-  # #96 Library RLS, #97 audio outbox, #95 lockfile, #101 backup tooling
-  E2E_REQUIRED_HEADS: de1efb700fd4fe6ea9f7474057c1708545917a60 f2b7fee033e66aa26f2b58044b2d2c3a7bae39e8 03f62bd180e0543164c9df820f603c891872b136 a4d54523e5eb7b6a70e99e29ee4f1df7298cfe4d
 jobs:
+  resolve:
+    name: Resolve exact release candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.target.outputs.mode }}
+      main_sha: ${{ steps.target.outputs.main_sha }}
+      prs: ${{ steps.target.outputs.prs }}
+      heads: ${{ steps.target.outputs.heads }}
+      app_sha: ${{ steps.candidate.outputs.app_sha }}
+      app_tree: ${{ steps.candidate.outputs.app_tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Keep the gate scripts outside the tree under test
+        run: cp -r .github/scripts "$RUNNER_TEMP/ci-scripts"
+      - name: Resolve main and PR heads from the live repository
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          SELF_SHA: ${{ github.sha }}
+          SELF_REF: ${{ github.ref }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          IN_TARGET: ${{ inputs.target }}
+          IN_EXPECTED_MAIN: ${{ inputs.expected_main }}
+          IN_EXPECTED_HEADS: ${{ inputs.expected_heads }}
+        run: bash "$RUNNER_TEMP/ci-scripts/release_target.sh" resolve
+      - name: Build the candidate (deterministic merge commit, never pushed)
+        id: candidate
+        env:
+          MAIN_SHA: ${{ steps.target.outputs.main_sha }}
+          PRS: ${{ steps.target.outputs.prs }}
+          HEADS: ${{ steps.target.outputs.heads }}
+        run: bash "$RUNNER_TEMP/ci-scripts/release_target.sh" build
+      - name: Record the target
+        env:
+          MODE: ${{ steps.target.outputs.mode }}
+          MAIN_SHA: ${{ steps.target.outputs.main_sha }}
+          PRS: ${{ steps.target.outputs.prs }}
+          HEADS: ${{ steps.target.outputs.heads }}
+          APP_SHA: ${{ steps.candidate.outputs.app_sha }}
+          APP_TREE: ${{ steps.candidate.outputs.app_tree }}
+        run: |
+          {
+            echo "### Release gate target"
+            echo "- mode: \`$MODE\`"
+            echo "- main: \`$MAIN_SHA\`"
+            echo "- PRs: \`${PRS:-none}\` heads: \`${HEADS:-none}\`"
+            echo "- candidate: \`$APP_SHA\` tree \`$APP_TREE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   chromium:
     name: chromium (PostgreSQL ${{ matrix.db_profile }})
-    if: (github.event.pull_request.head.ref == 'test/cloud-browser-e2e-gate1' || github.event.pull_request.head.ref == 'test/cloud-browser-e2e-gate2') && github.event.pull_request.head.repo.full_name == github.repository
+    needs: resolve
     strategy:
       fail-fast: false
       matrix:
@@ -41,10 +118,14 @@ jobs:
           --health-cmd "pg_isready -U e2e_admin -d e2e_disposable"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      # The application baseline under test. It must equal the current tip of main; a
-      # stale pin fails the job instead of reporting an old main as passing.
       E2E_DB_PROFILE: ${{ matrix.db_profile }}
-      E2E_HARNESS_SHA: ${{ github.event.pull_request.head.sha }}
+      # The candidate under test; the harness is the candidate's own e2e/ directory.
+      E2E_APP_SHA: ${{ needs.resolve.outputs.app_sha }}
+      E2E_APP_TREE: ${{ needs.resolve.outputs.app_tree }}
+      E2E_HARNESS_SHA: ${{ needs.resolve.outputs.app_sha }}
+      MAIN_SHA: ${{ needs.resolve.outputs.main_sha }}
+      PRS: ${{ needs.resolve.outputs.prs }}
+      HEADS: ${{ needs.resolve.outputs.heads }}
       E2E_DISPOSABLE_CI: 'yes'
       E2E_ISOLATED_SANDBOX: 'yes'
       E2E_BASE_URL: https://localhost:8443
@@ -60,68 +141,51 @@ jobs:
       CLOUD_EMAIL_DELIVERY: sandbox-directory
       AI_MODE: mock
     steps:
-      - name: Refuse a stale application baseline
-        # The PR's recorded base.sha can lag behind main, so read main's tip directly.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          CURRENT_MAIN="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          echo "pinned candidate:        $E2E_APP_SHA (tree $E2E_APP_TREE)"
-          echo "candidate built on main: $E2E_APP_BASE_MAIN"
-          echo "current main:            $CURRENT_MAIN"
-          if [ "$E2E_APP_BASE_MAIN" != "$CURRENT_MAIN" ]; then
-            echo "::error::The pinned candidate was built on a main that is no longer current. Rebuild it on the current main, re-pin and re-run; an old baseline cannot certify the current main."
-            exit 1
-          fi
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.E2E_APP_SHA }}
           path: app
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: harness
-          persist-credentials: false
+      - name: Keep the gate scripts outside the tree under test
+        # The judging tools come from this workflow's own commit, not from the
+        # candidate under test, so a candidate cannot weaken the checks on itself.
+        run: |
+          cp -r app/.github/scripts "$RUNNER_TEMP/ci-scripts"
+          cp app/e2e/scripts/require_test_counts.mjs "$RUNNER_TEMP/ci-scripts/"
+      - name: Refuse a stale baseline before testing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUNNER_TEMP/ci-scripts/release_target.sh" recheck
+      - name: Rebuild the exact candidate and prove it is the resolved one
+        working-directory: app
+        env:
+          EXPECT_APP_SHA: ${{ needs.resolve.outputs.app_sha }}
+          EXPECT_APP_TREE: ${{ needs.resolve.outputs.app_tree }}
+        run: |
+          bash "$RUNNER_TEMP/ci-scripts/release_target.sh" verify
+          echo "database profile: $E2E_DB_PROFILE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Record immutable source trees
-        run: |
-          app="$(git -C app rev-parse HEAD)"; harness="$(git -C harness rev-parse HEAD)"
-          echo "app=$app harness=$harness"
-          test "$app" = "$E2E_APP_SHA"
-          test "$harness" = "$E2E_HARNESS_SHA"
-          tree="$(git -C app rev-parse 'HEAD^{tree}')"
-          echo "app_tree=$tree"
-          test "$tree" = "$E2E_APP_TREE"
-          git -C app merge-base --is-ancestor "$E2E_APP_BASE_MAIN" HEAD
-          echo "candidate contains main $E2E_APP_BASE_MAIN"
-          for head in $E2E_REQUIRED_HEADS; do
-            git -C app merge-base --is-ancestor "$head" HEAD
-            echo "candidate contains required head $head"
-          done
-          echo "database profile: $E2E_DB_PROFILE"
       - name: Install backend and frontend dependencies
         run: |
           python -m pip install -r app/backend/requirements.txt
           npm --prefix app/frontend ci
           npm --prefix app/frontend run build
-          npm --prefix harness/e2e ci
+          npm --prefix app/e2e ci
       - name: Type-check browser harness against installed dependencies
-        run: app/frontend/node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --types node --typeRoots app/frontend/node_modules/@types harness/e2e/playwright.config.ts harness/e2e/tests/*.spec.ts harness/e2e/probes/*.ts
+        run: app/frontend/node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --types node --typeRoots app/frontend/node_modules/@types app/e2e/playwright.config.ts app/e2e/tests/*.spec.ts app/e2e/probes/*.ts
       - name: Install Chromium
-        working-directory: harness/e2e
+        working-directory: app/e2e
         run: npx --no-install playwright install --with-deps chromium
       - name: Prove a failed fill() does not print a masked sign-in code
         # Expected-failure probe with explicit checks (not continue-on-error): Playwright
         # must fail, its raw output must contain the exposure path fill("<value>"), and the
         # ::add-mask:: line must come first, so the runner masks the value in this log.
-        working-directory: harness/e2e
+        working-directory: app/e2e
         run: |
           value="PROBE""OTP-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(openssl rand -hex 4)"
           out="$RUNNER_TEMP/mask-probe.out"
@@ -153,12 +217,14 @@ jobs:
             echo "E2E_STORAGE_STATE_B=$RUNNER_TEMP/e2e-state/b.json"
             echo "E2E_STORAGE_STATE_LOGOUT=$RUNNER_TEMP/e2e-state/logout.json"
             echo "E2E_STORAGE_STATE_REPLAY=$RUNNER_TEMP/e2e-state/replay.json"
+            # Playwright JSON results (counts only are read); never uploaded, removed at teardown.
+            echo "PLAYWRIGHT_JSON_OUTPUT_FILE=$RUNNER_TEMP/e2e-state/playwright-results.json"
           } >> "$GITHUB_ENV"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUNNER_TEMP/localhost.key" -out "$RUNNER_TEMP/localhost.crt" -subj /CN=localhost -addext subjectAltName=DNS:localhost
       - name: Verify isolated PostgreSQL, migrate to the profile, seed synthetic fixtures
         env:
           PYTHONPATH: app/backend:app/backend/tests
-        run: python harness/e2e/scripts/prepare_ci_sandbox.py
+        run: python app/e2e/scripts/prepare_ci_sandbox.py
       - name: Start real HTTPS application on loopback only
         working-directory: app/backend
         run: |
@@ -170,23 +236,27 @@ jobs:
           done
           echo 'HTTPS application did not become ready'
           exit 1
-      - name: Execute real Chromium regression and security checks
-        working-directory: harness/e2e
+      - name: Execute real Chromium regression and security checks (exactly 7)
+        working-directory: app/e2e
         env:
           E2E_EVIDENCE_PHASE: pre-restart
-        run: npm test -- --grep-invert 'after service restart|@upgrade'
+        run: |
+          npm test -- --grep-invert 'after service restart|@upgrade' --reporter=list,json
+          node "$RUNNER_TEMP/ci-scripts/require_test_counts.mjs" playwright "$PLAYWRIGHT_JSON_OUTPUT_FILE" 7
       - name: Require sanitized pre-restart evidence
-        working-directory: harness/e2e
+        working-directory: app/e2e
         run: node scripts/verify_evidence.mjs pre-restart
-      - name: Execute the #97 audio reference and outbox regression
-        working-directory: harness/e2e
+      - name: Execute the #97 audio reference and outbox regression (exactly 1)
+        working-directory: app/e2e
         env:
           E2E_EVIDENCE_PHASE: upgrade
-        run: npm test -- --grep '@upgrade$' --output=test-results-upgrade
+        run: |
+          npm test -- --grep '@upgrade$' --output=test-results-upgrade --reporter=list,json
+          node "$RUNNER_TEMP/ci-scripts/require_test_counts.mjs" playwright "$PLAYWRIGHT_JSON_OUTPUT_FILE" 1
       - name: Verify retired audio is queued in the outbox and its bytes are retained
-        run: python harness/e2e/scripts/verify_outbox_retention.py
+        run: python app/e2e/scripts/verify_outbox_retention.py
       - name: Require sanitized upgrade evidence
-        working-directory: harness/e2e
+        working-directory: app/e2e
         run: node scripts/verify_evidence.mjs upgrade
       - name: Restart the real app against the same isolated database
         working-directory: app/backend
@@ -203,26 +273,34 @@ jobs:
             sleep 1
           done
           exit 1
-      - name: Verify persistent state after restart
-        working-directory: harness/e2e
+      - name: Verify persistent state after restart (exactly 1)
+        working-directory: app/e2e
         env:
           E2E_EVIDENCE_PHASE: post-restart
-        run: npm test -- --grep 'after service restart' --output=test-results-restart
+        run: |
+          npm test -- --grep 'after service restart' --output=test-results-restart --reporter=list,json
+          node "$RUNNER_TEMP/ci-scripts/require_test_counts.mjs" playwright "$PLAYWRIGHT_JSON_OUTPUT_FILE" 1
       - name: Require sanitized post-restart evidence
-        working-directory: harness/e2e
+        working-directory: app/e2e
         run: node scripts/verify_evidence.mjs post-restart
-      - name: Verify audio state after restart
-        working-directory: harness/e2e
+      - name: Verify audio state after restart (exactly 1)
+        working-directory: app/e2e
         env:
           E2E_EVIDENCE_PHASE: upgrade-restart
-        run: npm test -- --grep '@upgrade-restart$' --output=test-results-upgrade-restart
+        run: |
+          npm test -- --grep '@upgrade-restart$' --output=test-results-upgrade-restart --reporter=list,json
+          node "$RUNNER_TEMP/ci-scripts/require_test_counts.mjs" playwright "$PLAYWRIGHT_JSON_OUTPUT_FILE" 1
       - name: Require sanitized upgrade-restart evidence
-        working-directory: harness/e2e
+        working-directory: app/e2e
         run: node scripts/verify_evidence.mjs upgrade-restart
+      - name: Refuse a stale baseline after testing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUNNER_TEMP/ci-scripts/release_target.sh" recheck
       - name: Scan evidence for secret material before any upload
         id: evidence_scan
         if: always()
-        run: node harness/e2e/scripts/verify_evidence.mjs --scan-only
+        run: node app/e2e/scripts/verify_evidence.mjs --scan-only
       - name: Print the verified evidence for log-based review
         # Runs only when the scan step itself succeeded (same gate as the upload).
         if: ${{ always() && steps.evidence_scan.outcome == 'success' && env.E2E_EVIDENCE_DIR != '' }}
@@ -234,7 +312,7 @@ jobs:
           done
       - name: Upload sanitized response evidence only
         # Only the scanned evidence directory: never traces, screenshots, videos,
-        # HTML reports or storage state.
+        # HTML reports, Playwright JSON results or storage state.
         if: ${{ always() && steps.evidence_scan.outcome == 'success' && env.E2E_EVIDENCE_DIR != '' }}
         uses: actions/upload-artifact@v4
         with:
@@ -249,67 +327,52 @@ jobs:
           rm -rf "$RUNNER_TEMP/e2e-state" "$RUNNER_TEMP/mailbox" "$RUNNER_TEMP/e2e-evidence" "$RUNNER_TEMP/localhost.key" "$RUNNER_TEMP/localhost.crt" "$RUNNER_TEMP/mask-probe.out"
           # Local Playwright outputs can hold traces, screenshots and videos with session
           # data; they are never uploaded and are removed here.
-          rm -rf harness/e2e/test-results harness/e2e/test-results-restart harness/e2e/test-results-upgrade harness/e2e/test-results-upgrade-restart harness/e2e/probes/test-results-probe harness/e2e/playwright-report
+          rm -rf app/e2e/test-results app/e2e/test-results-restart app/e2e/test-results-upgrade app/e2e/test-results-upgrade-restart app/e2e/probes/test-results-probe app/e2e/playwright-report
 
-  # One check that is green only when BOTH profiles ran and passed and their
-  # evidence names the pinned candidate. A skipped, cancelled or missing profile
-  # (for example a PR from another branch, where the job's `if` is false) fails
-  # here instead of being reported as a pass.
+  # The one check to read or require. Green only when BOTH profiles ran and passed,
+  # their evidence names the resolved candidate, and neither main nor any PR head
+  # moved while the run was in progress. Skipped, cancelled, missing or stale is a
+  # failure, never a pass.
   e2e-gate:
     name: Browser E2E gate (0009 + 0014)
-    needs: chromium
+    needs: [resolve, chromium]
     if: always()
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Require every database profile to have run and passed
-        env:
-          RESULT: ${{ needs.chromium.result }}
-        run: |
-          echo "chromium matrix result: $RESULT"
-          if [ "$RESULT" != "success" ]; then
-            echo "::error::Browser E2E did not pass for every database profile (result: $RESULT). Skipped is not a pass."
-            exit 1
-          fi
-      - name: Require that main has not moved since the candidate was pinned
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          CURRENT_MAIN="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          echo "candidate built on main: $E2E_APP_BASE_MAIN"
-          echo "current main:            $CURRENT_MAIN"
-          if [ "$E2E_APP_BASE_MAIN" != "$CURRENT_MAIN" ]; then
-            echo "::error::main moved while the browser checks ran; this result no longer certifies the current main. Rebuild, re-pin and re-run."
-            exit 1
-          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download the sanitized evidence of both profiles
+        if: needs.chromium.result == 'success'
         uses: actions/download-artifact@v4
         with:
           pattern: browser-e2e-http-evidence-*
           path: ${{ runner.temp }}/gate
-      - name: Require complete evidence naming the pinned candidate
+      - name: Re-read main and the PR heads after the browser checks
+        id: live
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRS: ${{ needs.resolve.outputs.prs }}
         run: |
-          python3 - "$RUNNER_TEMP/gate" <<'EOF'
-          import json, os, sys
-          from pathlib import Path
-          root = Path(sys.argv[1])
-          phases = ["pre-restart", "post-restart", "upgrade", "upgrade-restart"]
-          problems = []
-          for profile in ("0009", "0014"):
-              base = root / f"browser-e2e-http-evidence-{profile}"
-              for phase in phases:
-                  path = base / phase / "manifest.json"
-                  if not path.is_file():
-                      problems.append(f"{profile}/{phase}: manifest missing")
-                      continue
-                  manifest = json.loads(path.read_text())
-                  expected = {"phase": phase, "app_sha": os.environ["E2E_APP_SHA"],
-                              "app_tree": os.environ["E2E_APP_TREE"], "db_profile": profile}
-                  for key, value in expected.items():
-                      if manifest.get(key) != value:
-                          problems.append(f"{profile}/{phase}: {key}={manifest.get(key)!r}")
-                  print(f"{profile}/{phase}: {len(manifest.get('files', []))} evidence files")
-          if problems:
-              print("\n".join(problems))
-              sys.exit("Evidence is incomplete or does not name the pinned candidate")
-          print("Browser E2E gate OK: both profiles, all phases, pinned candidate")
-          EOF
+          main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha || true)"
+          heads=""
+          for pr in $PRS; do heads="${heads:+$heads }$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq .head.sha || echo unreadable)"; done
+          echo "main=$main" >> "$GITHUB_OUTPUT"
+          echo "heads=$heads" >> "$GITHUB_OUTPUT"
+      - name: Release gate verdict
+        env:
+          RESOLVE_RESULT: ${{ needs.resolve.result }}
+          CHROMIUM_RESULT: ${{ needs.chromium.result }}
+          MODE: ${{ needs.resolve.outputs.mode }}
+          MAIN_SHA: ${{ needs.resolve.outputs.main_sha }}
+          PRS: ${{ needs.resolve.outputs.prs }}
+          HEADS: ${{ needs.resolve.outputs.heads }}
+          APP_SHA: ${{ needs.resolve.outputs.app_sha }}
+          APP_TREE: ${{ needs.resolve.outputs.app_tree }}
+          LIVE_MAIN: ${{ steps.live.outputs.main }}
+          LIVE_HEADS: ${{ steps.live.outputs.heads }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate"
+          node e2e/scripts/release_gate_verdict.mjs "$RUNNER_TEMP/gate" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
