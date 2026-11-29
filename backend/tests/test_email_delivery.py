@@ -289,9 +289,17 @@ def test_configuration_is_validated_and_secrets_never_echoed(tmp_path):
     assert repr(mailer) == "SmtpMailer(host='smtp.relay.example.com', port=587, tls='starttls')"
     assert SmtpMailer.from_environment("https://learn.example.com",
                                        _env(tmp_path, CLOUD_EMAIL_SMTP_PORT="465"))._tls == "implicit"
+    # A trailing root dot on a public name and a public IP literal stay allowed.
+    assert isinstance(SmtpMailer.from_environment("https://learn.example.com.", _env(tmp_path)), SmtpMailer)
+    assert isinstance(SmtpMailer.from_environment("https://8.8.8.8", _env(tmp_path)), SmtpMailer)
     bad = [
         ("http://learn.example.com", {}), ("https://localhost", {}), ("https://app.localhost", {}),
         ("https://learn.test", {}), ("https://intranet", {}),
+        # Canonical forms of local names and non-global IP literals (Codex P2 4730884085).
+        ("https://localhost.", {}), ("https://staging.test.", {}), ("https://app.localhost.", {}),
+        ("https://127.0.0.1", {}), ("https://127.0.0.2", {}), ("https://[::1]", {}),
+        ("https://10.0.0.5", {}), ("https://192.168.1.10", {}), ("https://169.254.1.1", {}),
+        ("https://100.64.0.1", {}), ("https://[fd00::1]", {}), ("https://0.0.0.0", {}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_HOST": None}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_PASSWORD": None}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_PASSWORD_FILE": "/run/secrets/smtp"}),  # both set

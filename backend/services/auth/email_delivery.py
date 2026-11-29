@@ -33,6 +33,7 @@ Configuration (all required unless marked optional):
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -61,7 +62,7 @@ _ADDRESS = re.compile(
     r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
 _LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal", ".invalid", ".example")
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_LOCAL_HOSTS = {"localhost"}
 
 
 class EmailDeliveryMisconfigured(ValueError):
@@ -115,9 +116,21 @@ def _read_secret_file(path: str) -> str:
 
 def _require_public_https_origin(origin: str) -> None:
     parts = urlsplit(origin)
-    host = (parts.hostname or "").lower()
+    # Canonicalize: a trailing DNS root dot ("localhost.", "staging.test.") names
+    # the same host, so it must not slip past the reserved-name checks.
+    host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme != "https" or not host:
         raise EmailDeliveryMisconfigured("SMTP delivery requires an https application origin")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        # IP-literal origins must be globally routable: no loopback (127.0.0.0/8, ::1),
+        # private, link-local, shared, reserved or unspecified ranges.
+        if not address.is_global:
+            raise EmailDeliveryMisconfigured("SMTP delivery is refused for local or reserved origins")
+        return
     if host in _LOCAL_HOSTS or host.endswith(_LOCAL_SUFFIXES) or "." not in host:
         raise EmailDeliveryMisconfigured("SMTP delivery is refused for local or reserved origins")
 
