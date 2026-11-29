@@ -34,7 +34,6 @@ Configuration (all required unless marked optional):
 """
 from __future__ import annotations
 
-import ipaddress
 import logging
 import os
 import re
@@ -64,7 +63,9 @@ _ADDRESS = re.compile(
 )
 _LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal", ".invalid", ".example")
 _LOCAL_HOSTS = {"localhost"}
-_NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
+# Two or more LDH labels, ASCII only, the last one starting with a letter.
+_PUBLIC_DNS_NAME = re.compile(
+    r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
 
 
 class EmailDeliveryMisconfigured(ValueError):
@@ -117,28 +118,26 @@ def _read_secret_file(path: str) -> str:
 
 
 def _require_public_https_origin(origin: str) -> None:
+    """Allow only https origins whose host is a plain public DNS name.
+
+    Allowlist, not denylist: after removing one trailing root dot the host must
+    be lowercase ASCII letters, digits and hyphens in dot-separated labels whose
+    last label starts with a letter. That refuses, without trying to decode
+    them, every spelling a browser could canonicalize to a local host: IP
+    literals (IPv4, IPv6 and their mapped/NAT64/compatible forms), WHATWG
+    numeric hosts (127.1, 0x7f.0.0.1, 192.168.257), percent-encoded labels
+    (127.0.0.%31, staging.%74est) and non-ASCII or full-width characters.
+    Internationalized names must be given in their punycode (xn--) form.
+    """
     parts = urlsplit(origin)
-    # Canonicalize: a trailing DNS root dot ("localhost.", "staging.test.") names
-    # the same host, so it must not slip past the reserved-name checks.
-    host = (parts.hostname or "").lower().rstrip(".")
+    raw = parts.hostname or ""
+    host = raw[:-1] if raw.endswith(".") else raw
     if parts.scheme != "https" or not host:
         raise EmailDeliveryMisconfigured("SMTP delivery requires an https application origin")
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        address = None
-        # WHATWG URL parsing treats a host whose last label is numeric (decimal or
-        # 0x-hex) as IPv4 and canonicalizes 127.1, 0177.0.0.1, 0x7f.0.0.1 or
-        # 192.168.257 to an address. Such spellings are refused outright instead of
-        # being mistaken for DNS names.
-        if _NUMERIC_LABEL.fullmatch(host.rsplit(".", 1)[-1]):
-            raise EmailDeliveryMisconfigured("SMTP delivery refuses non-canonical numeric origins")
-    if address is not None:
-        # No IP-literal origins at all: a production origin is a DNS name (public
-        # certificate, __Host- cookie), and address encodings (IPv4-mapped,
-        # NAT64, IPv4-compatible, ...) make "is this local?" checks bypassable.
-        raise EmailDeliveryMisconfigured("SMTP delivery requires a DNS host name origin, not an IP address")
-    if host in _LOCAL_HOSTS or host.endswith(_LOCAL_SUFFIXES) or "." not in host:
+    if not _PUBLIC_DNS_NAME.fullmatch(host):
+        raise EmailDeliveryMisconfigured(
+            "SMTP delivery requires a plain ASCII DNS host name origin (no IP, encoded or numeric hosts)")
+    if host in _LOCAL_HOSTS or host.endswith(_LOCAL_SUFFIXES):
         raise EmailDeliveryMisconfigured("SMTP delivery is refused for local or reserved origins")
 
 

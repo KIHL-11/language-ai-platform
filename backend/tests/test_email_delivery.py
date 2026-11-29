@@ -289,7 +289,8 @@ def test_configuration_is_validated_and_secrets_never_echoed(tmp_path):
     assert repr(mailer) == "SmtpMailer(host='smtp.relay.example.com', port=587, tls='starttls')"
     assert SmtpMailer.from_environment("https://learn.example.com",
                                        _env(tmp_path, CLOUD_EMAIL_SMTP_PORT="465"))._tls == "implicit"
-    # A trailing root dot on a public name stays allowed.
+    # A trailing root dot on a public name and a punycode name stay allowed.
+    assert isinstance(SmtpMailer.from_environment("https://xn--bcher-kva.example.com", _env(tmp_path)), SmtpMailer)
     assert isinstance(SmtpMailer.from_environment("https://learn.example.com.", _env(tmp_path)), SmtpMailer)
 
     bad = [
@@ -307,6 +308,11 @@ def test_configuration_is_validated_and_secrets_never_echoed(tmp_path):
         # No IP-literal origins at all, including public and encoded IPv6 forms.
         ("https://8.8.8.8", {}), ("https://[2001:4860:4860::8888]", {}), ("https://[::ffff:127.0.0.1]", {}),
         ("https://[64:ff9b::7f00:1]", {}), ("https://[::127.0.0.1]", {}), ("https://[fe80::1]", {}),
+        # Percent-encoded and non-ASCII spellings browsers decode to local hosts (Codex P2 4730919636).
+        ("https://127.0.0.%31", {}), ("https://\uff11\uff12\uff17.\uff10.\uff10.\uff11", {}),
+        ("https://staging.%74est", {}), ("https://staging.\uff54\uff45\uff53\uff54", {}),
+        ("https://local\u0068ost.", {}), ("https://xn--localhost.test", {}), ("https://exa_mple.com", {}),
+        ("https://ex%61mple.com", {}), ("https://b\u00fccher.example.com", {}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_HOST": None}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_PASSWORD": None}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_PASSWORD_FILE": "/run/secrets/smtp"}),  # both set
