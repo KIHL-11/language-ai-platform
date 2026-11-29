@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -262,8 +263,13 @@ def test_backup_role_with_create_on_a_system_schema_is_refused(seeded, schema_na
     # server unless allow_system_table_mods, so they are not an effective privilege).
     ("GRANT UPDATE ON information_schema.sql_features TO {role}",
      "backup role can UPDATE information_schema.sql_features"),
+    # Codex P2 4732524969: an added PUBLIC grant in a system schema is not the built-in baseline.
+    ("GRANT UPDATE ON information_schema.sql_features TO PUBLIC",
+     "backup role can UPDATE information_schema.sql_features"),
+    ("GRANT INSERT (comments) ON information_schema.sql_features TO PUBLIC",
+     "backup role has column-level INSERT on information_schema.sql_features"),
 ], ids=["table-update", "table-delete-truncate", "column-update", "public-column-insert", "public-table-update",
-     "system-schema-update"])
+     "system-schema-update", "system-schema-public-update", "system-schema-public-column-insert"])
 def test_backup_role_write_grants_outside_public_are_refused(seeded, grant, expected):
     seeded.exec("CREATE SCHEMA private", dbname=seeded.database)
     seeded.exec("CREATE TABLE private.records (id int PRIMARY KEY, note text)", dbname=seeded.database)
@@ -284,17 +290,38 @@ def test_builtin_public_grants_on_system_views_are_not_mistaken_for_writes(seede
 
 OUT_OF_SCOPE = [
     ("CREATE SCHEMA extra", "schema extra"),
-    ("CREATE TABLE public.extra (id int)", "relation public.extra (kind r)"),
-    ("CREATE VIEW public.items_view AS SELECT 1 AS one", "relation public.items_view (kind v)"),
-    ("CREATE SEQUENCE public.extra_seq", "relation public.extra_seq (kind S)"),
-    ("CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "function public.f"),
+    ("CREATE TABLE public.extra (id int)", "table public.extra"),
+    ("CREATE VIEW public.items_view AS SELECT 1 AS one", "view public.items_view"),
+    ("CREATE SEQUENCE public.extra_seq", "sequence public.extra_seq"),
+    ("CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "function public.f()"),
     ("CREATE TYPE public.mood AS ENUM ('a')", "type public.mood"),
     ("CREATE FUNCTION public.noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END' ;;"
      " CREATE TRIGGER t_noop BEFORE UPDATE ON public.cloud_users FOR EACH ROW EXECUTE FUNCTION public.noop()",
-     "trigger cloud_users.t_noop"),
+     "trigger t_noop on table public.cloud_users"),
     ("SELECT lo_create(424242)", "large object 424242"),
     ("ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC", "default privileges"),
+    # Codex P2 4732524973: user objects inside system schemas are not baseline.
+    ("CREATE TABLE information_schema.extra (id int)", "table information_schema.extra"),
+    # Codex P2 4732524975: catalogs that hold objects without any relation or function.
+    ("CREATE FOREIGN DATA WRAPPER leftover", "foreign-data wrapper leftover"),
+    ("CREATE SUBSCRIPTION leftover_sub CONNECTION 'dbname=none' PUBLICATION none"
+     " WITH (connect = false, slot_name = NONE, enabled = false, create_slot = false)", "subscription leftover_sub"),
+    ("CREATE CAST (bytea AS text) WITH INOUT", "cast from bytea to text"),
+    ("CREATE TEXT SEARCH PARSER public.leftover_parser (START = prsd_start, GETTOKEN = prsd_nexttoken,"
+     " END = prsd_end, LEXTYPES = prsd_lextype)", "text search parser public.leftover_parser"),
+    ("CREATE TEXT SEARCH TEMPLATE public.leftover_template (LEXIZE = dsimple_lexize)",
+     "text search template public.leftover_template"),
+    ("CREATE PUBLICATION leftover_pub", "publication leftover_pub"),
 ]
+
+
+def test_catalog_list_is_fully_describable(seeded):
+    # pg_describe_object must support every listed catalog: an error inside the
+    # backup's snapshot transaction would abort it.
+    with psycopg.connect(seeded.superuser(seeded.database), autocommit=True) as connection:
+        for catalog in backup._OBJECT_CATALOGS:
+            classid = "pg_largeobject" if catalog == "pg_largeobject_metadata" else catalog
+            connection.execute("SELECT pg_describe_object(%s::regclass, 0, 0)", (f"pg_catalog.{classid}",))
 
 
 @pytest.mark.parametrize("statement, expected", OUT_OF_SCOPE, ids=[e for _, e in OUT_OF_SCOPE])
@@ -324,7 +351,17 @@ def test_backup_refuses_objects_outside_the_supported_scope(seeded, tmp_path):
     ("CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "function public.f"),
     ("SELECT lo_create(515151)", "large object 515151"),
     ("CREATE TYPE public.kind AS ENUM ('x')", "type public.kind"),
-], ids=["other-schema-table", "function", "large-object", "type"])
+    ("CREATE TABLE information_schema.extra (id int)", "table information_schema.extra"),
+    ("CREATE FOREIGN DATA WRAPPER leftover", "foreign-data wrapper leftover"),
+    ("CREATE SUBSCRIPTION leftover_sub CONNECTION 'dbname=none' PUBLICATION none"
+     " WITH (connect = false, slot_name = NONE, enabled = false, create_slot = false)", "subscription leftover_sub"),
+    ("CREATE CAST (bytea AS text) WITH INOUT", "cast from bytea to text"),
+    ("CREATE TEXT SEARCH PARSER public.leftover_parser (START = prsd_start, GETTOKEN = prsd_nexttoken,"
+     " END = prsd_end, LEXTYPES = prsd_lextype)", "text search parser public.leftover_parser"),
+    ("CREATE TEXT SEARCH TEMPLATE public.leftover_template (LEXIZE = dsimple_lexize)",
+     "text search template public.leftover_template"),
+], ids=["other-schema-table", "function", "large-object", "type", "information-schema-table", "fdw",
+        "subscription", "cast", "ts-parser", "ts-template"])
 def test_restore_refuses_a_target_with_any_user_object(seeded, tmp_path, statement, expected):
     _require_tools(seeded.base)
     result = backup.create_backup(seeded.dsn(seeded.database, seeded.backup), seeded.media, tmp_path / "out",
@@ -332,7 +369,7 @@ def test_restore_refuses_a_target_with_any_user_object(seeded, tmp_path, stateme
     target = seeded.new_database("busy")
     for part in statement.split(" ;; "):
         seeded.exec(part, dbname=target)
-    with pytest.raises(backup.BackupRefused, match=f"not empty.*{expected}"):
+    with pytest.raises(backup.BackupRefused, match=f"not empty.*{re.escape(expected)}"):
         backup.restore_backup(result.path, seeded.superuser(target), tmp_path / "m")
     with psycopg.connect(seeded.superuser(target)) as connection:  # nothing was restored into it
         assert connection.execute("SELECT to_regclass('public.cloud_users')").fetchone()[0] is None

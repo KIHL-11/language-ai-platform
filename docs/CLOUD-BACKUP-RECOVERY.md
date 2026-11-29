@@ -31,7 +31,7 @@
 |---|---|---|---|
 | 迁移角色（table owner，例如 `lap_owner`） | `cloud_db.py apply`、`grant-runtime` | 拥有全部表；不给应用使用 | `check-roles`：所有表只有这一个 owner |
 | 运行时角色（例如 `lap_app`） | 应用连接 | 不能是 SUPERUSER；不能有 BYPASSRLS、CREATEROLE、CREATEDB、REPLICATION；没有任何成员关系；不拥有任何对象；只有权限表中的权限 | `cloud_db.py preflight`（已有），`check-roles` |
-| **备份角色**（例如 `lap_backup`） | `cloud_backup.py backup` | **BYPASSRLS**；不能是 SUPERUSER；不能有 CREATEROLE、CREATEDB、REPLICATION；INHERIT；成员关系**只允许** `pg_read_all_data`；不拥有任何对象；**在所有 schema 的所有表、视图和外部表上**，都没有 INSERT、UPDATE、DELETE、TRUNCATE、REFERENCES、TRIGGER 权限，也没有列级的 INSERT、UPDATE、REFERENCES 授权（系统 schema 中只计算 PUBLIC 内置权限以外的部分）；**在所有 schema 中都没有 CREATE 权限**，包括 `pg_catalog`、`information_schema`、`pg_toast`；在数据库上也没有 CREATE 和 TEMPORARY 权限；能 SELECT `public` 中的所有表 | 每次备份之前，都用当前连接重新检查。任何一项不满足就拒绝，不会写出任何文件 |
+| **备份角色**（例如 `lap_backup`） | `cloud_backup.py backup` | **BYPASSRLS**；不能是 SUPERUSER；不能有 CREATEROLE、CREATEDB、REPLICATION；INHERIT；成员关系**只允许** `pg_read_all_data`；不拥有任何对象；**在所有 schema 的所有表、视图和外部表上**，都没有 INSERT、UPDATE、DELETE、TRUNCATE、REFERENCES、TRIGGER 权限，也没有列级的 INSERT、UPDATE、REFERENCES 授权（唯一的例外是 PostgreSQL 16 新库中内置的 `pg_catalog.pg_settings` UPDATE；服务器会屏蔽对 `pg_catalog` 表的写入，那不是有效权限）；**在所有 schema 中都没有 CREATE 权限**，包括 `pg_catalog`、`information_schema`、`pg_toast`；在数据库上也没有 CREATE 和 TEMPORARY 权限；能 SELECT `public` 中的所有表 | 每次备份之前，都用当前连接重新检查。任何一项不满足就拒绝，不会写出任何文件 |
 | 恢复角色（超级用户，或者托管平台的管理员） | `cloud_backup.py restore`，**只用于新建的空数据库** | 能按原来的 owner 和授权重建对象；能绕过 RLS，否则既无法写入 FORCE RLS 的表，也无法校验 | 不能绕过 RLS 的话，工具拒绝执行 |
 
 **备份角色的凭据**：
@@ -73,22 +73,15 @@ python scripts/cloud_backup.py check-roles --runtime-role lap_app --backup-role 
 
 只有以下对象会被备份、记录摘要，并在恢复后逐一核对：
 - schema `public` 中，迁移创建的那些表；
-- 这些表的索引、约束和 RLS policy。
+- 这些表的索引、TOAST 表和 TOAST 索引；
+- 这些表的行类型和数组类型；
+- 这些表的约束、列默认值和 RLS policy；
+- PostgreSQL 为外键自动创建的内部触发器。
 
-遇到范围以外的对象，**备份会被拒绝**（fail closed），并列出这些对象。因为它们无法在恢复之后得到校验，所以不能被当作“已经备份”：
-- 其他 schema；
-- 其他关系，例如额外的表、视图、序列、复合类型、外部表；
-- 函数；
-- 独立定义的类型；
-- 除 plpgsql 以外的扩展；
-- 触发器和 rule；
-- event trigger；
-- 大对象；
-- publication；
-- 外部服务器；
-- default privileges；
-- 用户自定义的 collation、operator、conversion 和全文检索对象。
-
+**判断规则**：initdb 创建的内置对象，OID 都小于 16384（`FirstNormalObjectId`）。
+- 在每个库级 catalog 中，凡是 OID ≥ 16384 的对象，都是后来创建的。范围包括所有 schema，`pg_catalog` 和 `information_schema` 也不例外。
+- 这样的对象，只要不在上面的支持范围内，**备份就会被拒绝**（fail closed），并用 `pg_describe_object` 列出这些对象。
+- 涉及的 catalog 包括：schema、关系、类型、函数、约束、触发器、rule、policy、列默认值、扩展、过程语言、cast、collation、conversion、operator、operator class 和 family、access method、全文检索的 config、dictionary、parser 和 template、FDW、外部服务器、user mapping、event trigger、publication、subscription、扩展统计、default privileges、大对象、transform，以及 security label。
 
 1. **停止写入**：停止应用，或者进入维护模式。只有在没有任何写入时，数据库与媒体文件才是一致的。工具要求显式传入 `--confirm-writes-frozen`。另外，在复制媒体的前后各列一次目录，有任何变化就丢弃这次备份。
 2. 执行：
@@ -147,7 +140,7 @@ python scripts/cloud_backup.py restore --backup /backups/cloud-backup-<...> --ta
 工具依次执行：
 - 先执行完整的校验（§4）；
 - 拒绝以下情况：
-  - 目标数据库中已经有**任何**用户对象。判断依据与“支持的范围”使用同一份清单，覆盖整个数据库，而不只看 public；新建数据库中只有基线对象（public schema 和 plpgsql）；
+  - 目标数据库中已经有**任何**用户创建的对象。判断规则与“支持的范围”相同（OID ≥ 16384），覆盖整个数据库的所有 catalog 和所有 schema；由 template1 新建、没有改动过的数据库，不含这类对象；
   - 目标媒体目录不是空的；
   - 目标媒体目录与线上媒体目录有包含关系；
   - 恢复角色不能绕过 RLS；
