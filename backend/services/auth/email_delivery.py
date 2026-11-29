@@ -16,7 +16,8 @@ Safety properties:
   messages per minute on top of the per-address throttling in email_login.
 - Header injection is refused: CR/LF and non-address characters never reach a
   header.
-- Only an https application origin with a non-local host may use it, so a
+- Only an https application origin with a public DNS host name (no IP
+  literals, no reserved or local names) may use it, so a
   staging origin cannot send real email and production cannot fall back to the
   sandbox outbox (which itself stays limited to local staging origins).
 
@@ -63,6 +64,7 @@ _ADDRESS = re.compile(
 )
 _LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal", ".invalid", ".example")
 _LOCAL_HOSTS = {"localhost"}
+_NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
 
 
 class EmailDeliveryMisconfigured(ValueError):
@@ -125,12 +127,17 @@ def _require_public_https_origin(origin: str) -> None:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
+        # WHATWG URL parsing treats a host whose last label is numeric (decimal or
+        # 0x-hex) as IPv4 and canonicalizes 127.1, 0177.0.0.1, 0x7f.0.0.1 or
+        # 192.168.257 to an address. Such spellings are refused outright instead of
+        # being mistaken for DNS names.
+        if _NUMERIC_LABEL.fullmatch(host.rsplit(".", 1)[-1]):
+            raise EmailDeliveryMisconfigured("SMTP delivery refuses non-canonical numeric origins")
     if address is not None:
-        # IP-literal origins must be globally routable: no loopback (127.0.0.0/8, ::1),
-        # private, link-local, shared, reserved or unspecified ranges.
-        if not address.is_global:
-            raise EmailDeliveryMisconfigured("SMTP delivery is refused for local or reserved origins")
-        return
+        # No IP-literal origins at all: a production origin is a DNS name (public
+        # certificate, __Host- cookie), and address encodings (IPv4-mapped,
+        # NAT64, IPv4-compatible, ...) make "is this local?" checks bypassable.
+        raise EmailDeliveryMisconfigured("SMTP delivery requires a DNS host name origin, not an IP address")
     if host in _LOCAL_HOSTS or host.endswith(_LOCAL_SUFFIXES) or "." not in host:
         raise EmailDeliveryMisconfigured("SMTP delivery is refused for local or reserved origins")
 

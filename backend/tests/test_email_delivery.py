@@ -289,9 +289,9 @@ def test_configuration_is_validated_and_secrets_never_echoed(tmp_path):
     assert repr(mailer) == "SmtpMailer(host='smtp.relay.example.com', port=587, tls='starttls')"
     assert SmtpMailer.from_environment("https://learn.example.com",
                                        _env(tmp_path, CLOUD_EMAIL_SMTP_PORT="465"))._tls == "implicit"
-    # A trailing root dot on a public name and a public IP literal stay allowed.
+    # A trailing root dot on a public name stays allowed.
     assert isinstance(SmtpMailer.from_environment("https://learn.example.com.", _env(tmp_path)), SmtpMailer)
-    assert isinstance(SmtpMailer.from_environment("https://8.8.8.8", _env(tmp_path)), SmtpMailer)
+
     bad = [
         ("http://learn.example.com", {}), ("https://localhost", {}), ("https://app.localhost", {}),
         ("https://learn.test", {}), ("https://intranet", {}),
@@ -300,6 +300,13 @@ def test_configuration_is_validated_and_secrets_never_echoed(tmp_path):
         ("https://127.0.0.1", {}), ("https://127.0.0.2", {}), ("https://[::1]", {}),
         ("https://10.0.0.5", {}), ("https://192.168.1.10", {}), ("https://169.254.1.1", {}),
         ("https://100.64.0.1", {}), ("https://[fd00::1]", {}), ("https://0.0.0.0", {}),
+        # Non-canonical numeric IPv4 spellings browsers resolve to local addresses (Codex P2 4730904738).
+        ("https://127.1", {}), ("https://0177.0.0.1", {}), ("https://0x7f.0.0.1", {}),
+        ("https://192.168.257", {}), ("https://2130706433", {}), ("https://0x7f000001", {}),
+        ("https://8.8.8.010", {}), ("https://127.0.0.1.", {}),
+        # No IP-literal origins at all, including public and encoded IPv6 forms.
+        ("https://8.8.8.8", {}), ("https://[2001:4860:4860::8888]", {}), ("https://[::ffff:127.0.0.1]", {}),
+        ("https://[64:ff9b::7f00:1]", {}), ("https://[::127.0.0.1]", {}), ("https://[fe80::1]", {}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_HOST": None}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_PASSWORD": None}),
         ("https://learn.example.com", {"CLOUD_EMAIL_SMTP_PASSWORD_FILE": "/run/secrets/smtp"}),  # both set

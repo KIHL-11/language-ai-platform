@@ -17,7 +17,7 @@
 |---|---|---|
 | 不设置 | 不启用邮箱登录 | — |
 | `sandbox-directory` | 本地或预发环境，把邮件写入本机目录 | 必须设置 `LANGUAGE_AI_STAGING=1`，并且 origin 只能是 localhost、`*.localhost` 或 `*.test`。**生产域名一律拒绝**，有没有 staging 标志都一样 |
-| `smtp` | **生产** | 只接受公网 https origin，拒绝 localhost、`.test`、`.local`、`.internal`、`.invalid`、`.example` 和单段主机名 |
+| `smtp` | **生产** | 只接受公网 DNS 主机名的 https origin（末尾的根点会先规范化）。拒绝 localhost、`.test`、`.local`、`.internal`、`.invalid`、`.example`、单段主机名、**任何 IP 地址**，以及非标准的数字写法（如 `127.1`、`0x7f.0.0.1`） |
 
 ## 3. SMTP 配置
 
