@@ -567,13 +567,23 @@ def code_key_from_environment():
 def mailer_from_environment(origin):
     """Build the configured adapter, or None when email login stays disabled.
 
-    Only the local staging outbox exists. It needs an explicit staging flag and
-    refuses non-local origins so a misconfigured deployment cannot silently
-    write real users' codes to disk.
+    ``smtp`` is the production adapter (services.auth.email_delivery): verified
+    TLS, credentials from the environment, public https origins only.
+    ``sandbox-directory`` is the local staging outbox. It needs an explicit
+    staging flag and refuses non-local origins, so a production deployment can
+    never silently write real users' codes to disk.
     """
     delivery = os.getenv('CLOUD_EMAIL_DELIVERY', '').strip()
     if not delivery:
         return None
+    if delivery == 'smtp':
+        # Production adapter: verified-TLS SMTP, public https origins only. The
+        # message never carries configuration details or secrets.
+        from services.auth.email_delivery import EmailDeliveryMisconfigured, SmtpMailer
+        try:
+            return SmtpMailer.from_environment(origin)
+        except EmailDeliveryMisconfigured as exc:
+            raise SessionUnavailable(f'Email delivery misconfigured: {exc}') from None
     if delivery != 'sandbox-directory':
         raise SessionUnavailable('Unsupported email delivery adapter')
     if os.getenv('LANGUAGE_AI_STAGING', '').strip() != '1':
