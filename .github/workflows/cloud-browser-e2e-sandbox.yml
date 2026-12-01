@@ -34,7 +34,7 @@ permissions:
   contents: read
   pull-requests: read
 concurrency:
-  group: release-gate-e2e-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.target }}
+  group: release-gate-e2e-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.target }}-${{ inputs.expected_main }}-${{ inputs.expected_heads }}
   # A superseded run is cancelled, and a cancelled run never reports a pass.
   cancel-in-progress: true
 
