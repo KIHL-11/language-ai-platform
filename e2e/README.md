@@ -1,24 +1,32 @@
-# Cloud browser E2E — Gate 2 (Draft / NOT RELEASE APPROVAL)
+# Cloud browser E2E — permanent release gate (NOT RELEASE APPROVAL)
 
-## Current status (2026-11-29) — Gate 2: merged main, two database profiles
-- Under test: the exact commit pinned in the sandbox workflow (`E2E_APP_SHA` + `E2E_APP_TREE`), now main
-  `2f683ee` (tree `7d0c1f3`) after #96, #97, #95 and #101 were merged with merge commits. That tree is identical to
-  the r6 integration candidate `c8e864c` this gate passed before the merges. The pinned commit must be built on `E2E_APP_BASE_MAIN` and required to contain every head in `E2E_REQUIRED_HEADS` (#96, #97, #95, #101).
-  The job fails, never skips, when main has moved past `E2E_APP_BASE_MAIN`, the commit or tree differs, or a
-  required head is missing. Re-pin all four values together.
+## Current status (2026-11-29) — permanent release gate (no pins)
+- What is tested is resolved at run time, not pinned in the workflow:
+  - a push to main tests main itself;
+  - a PR tests its head merged into the **current** main tip;
+  - a manual dispatch can target `main`, one PR, or several PRs merged in order.
+- The candidate is rebuilt deterministically in every job and must equal the resolved commit and tree.
+- Main and every PR head are re-checked before and after the browser checks, and again in the gate. A moved
+  baseline fails; it is never reported as a pass. See `docs/CLOUD-RELEASE-GATE.md`.
 - Matrix `db_profile`: `0009` (candidate code on a schema without Library RLS: deploy-before-migrate) and `0014`
-  (Library RLS on). Migration target and `CLOUD_STORAGE_MINIMUM_VERSION` are the same value; the preparer refuses
-  a 0014 profile on code that does not approve 0014 and asserts FORCE RLS on exactly the expected tables.
-- Per profile: the original 8 tests (7 before, 1 after a real restart, unchanged) plus the #97 regression in
-  separate phases: `@upgrade` (owner audio served, other account 404, delete item → audio and item 404, the other
-  audio intact) with `scripts/verify_outbox_retention.py` (outbox row pending / 0 attempts / owner-bound, metadata
-  gone, bytes still on disk), and `@upgrade-restart` (state after restart).
-- Evidence per profile: `browser-e2e-http-evidence-<profile>`; manifests record `app_sha`, `app_tree`, `db_profile`.
-- The `e2e-gate` job is the only check to read: it fails unless both profiles ran and passed and every phase
-  manifest names the pinned candidate. A skipped or cancelled profile is a failure, not a pass.
-- Scanner tests: the original 23 plus 3 upgrade-phase tests.
-- Still not covered: the historical 61/61 suite, production TLS/proxy, real email, audio replacement through the
-  browser (no public upload endpoint; covered by backend tests). Not a release approval.
+  (Library RLS on). The migration target and `CLOUD_STORAGE_MINIMUM_VERSION` are the same value. The preparer
+  refuses a 0014 profile on code that does not approve 0014, and asserts FORCE RLS on exactly the expected tables.
+- Per profile, exactly 7 + 1 + 1 + 1 Playwright tests (20 executions in total), with no skips and no flaky tests.
+  `scripts/require_test_counts.mjs` checks this on the JSON report. The phases:
+  - the original 8 tests: 7 before a real restart, 1 after it;
+  - `@upgrade`, the #97 regression (owner audio served, other account 404, deleting an item makes its audio and
+    the item 404, the other audio stays intact), with `scripts/verify_outbox_retention.py` (exactly 11 checks);
+  - `@upgrade-restart`: the state after the restart.
+- Evidence per profile: `browser-e2e-http-evidence-<profile>`. Manifests record `app_sha`, `app_tree`, `db_profile`
+  and `harness_sha`; the harness is the candidate's own `e2e/`.
+- The `Browser E2E gate (0009 + 0014)` job is the only check to read. Its decision is
+  `scripts/release_gate_verdict.mjs`, which has 33 unit tests.
+- Scanner tests: exactly 26 (the original 23 plus 3 upgrade-phase tests), checked in CI with zero skips.
+- Still not covered: the historical 61/61 suite, production TLS/proxy, real email, and audio replacement through
+  the browser (there is no public upload endpoint; backend tests cover it). Not a release approval.
+
+## Gate 2 status (2026-11-29, superseded by the permanent gate)
+- Pinned to main `2f683ee` (tree `7d0c1f3`), run 46306646149: 0009 and 0014 each 10/10, outbox 11/11; merged in #102.
 
 ## Gate 1 status (2026-11-26, superseded)
 - Baseline `f781703`, migration 0009 only, 8 tests passing on `ubuntu-24.04` (run 45899875803 and later).
