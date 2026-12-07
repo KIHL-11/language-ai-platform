@@ -1,0 +1,139 @@
+name: Cloud backup and recovery drill (disposable PostgreSQL 16)
+
+# backup -> migrate -> restore -> re-migrate on a throwaway runner-local
+# PostgreSQL 16, synthetic data only. No secrets, no deployment, no external database.
+# Required-check policy (docs/CLOUD-RELEASE-GATE.md): runs on EVERY PR into main
+# and every push to main, with no path filter, so a required check can never sit
+# "expected" or be skipped. It tests the same exactly-resolved candidate as the
+# browser gate (PR head merged into the current main tip) and refuses a stale
+# baseline at the start and at the end.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "'main', a PR number, or PR numbers merged in order"
+        required: false
+        default: main
+      ref:
+        description: 'Instead of target: one exact commit SHA to drill (no baseline claim)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: cloud-backup-drill-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.target }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drill:
+    name: Backup, restore and 0014 rollback drill
+    # Pinned: this image ships the PostgreSQL 16 client tools; the tooling
+    # refuses a pg_dump/pg_restore whose major version differs from the server.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      AI_MODE: mock
+      PYTHONPATH: backend
+      # Runner-local PostgreSQL 16 on loopback (not a Docker service container: a
+      # published container port is not a loopback server address, and the drill's
+      # guard checks inet_server_addr()).
+      TEST_POSTGRES_DSN: postgresql://drill_superuser:drill_superuser@127.0.0.1:5432/drill_superuser
+      CLOUD_DRILL_SUPERUSER_DATABASE_URL: postgresql://drill_superuser:drill_superuser@127.0.0.1:5432/drill_superuser
+      CLOUD_DRILL_DISPOSABLE: 'yes'
+      CLOUD_BACKUP_REQUIRE_PG_TOOLS: '1'
+      CLOUD_P1_REQUIRE_POSTGRES: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Keep the gate scripts outside the tree under test
+        run: cp -r .github/scripts "$RUNNER_TEMP/ci-scripts"
+      - name: Resolve the exact candidate from the live repository
+        id: target
+        if: ${{ !inputs.ref }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          SELF_SHA: ${{ github.sha }}
+          SELF_REF: ${{ github.ref }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          IN_TARGET: ${{ inputs.target }}
+        run: bash "$RUNNER_TEMP/ci-scripts/release_target.sh" resolve
+      - name: Build the candidate (deterministic merge commit, never pushed)
+        if: ${{ !inputs.ref }}
+        env:
+          MAIN_SHA: ${{ steps.target.outputs.main_sha }}
+          PRS: ${{ steps.target.outputs.prs }}
+          HEADS: ${{ steps.target.outputs.heads }}
+        run: bash "$RUNNER_TEMP/ci-scripts/release_target.sh" build
+      - name: Check out the one exact commit requested
+        if: ${{ inputs.ref }}
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ref must be a full commit SHA"; exit 1; }
+          git cat-file -e "$REF^{commit}" 2>/dev/null || git fetch --quiet --no-tags origin "$REF"
+          git -c advice.detachedHead=false checkout --quiet --force --detach "$REF"
+      - name: Record the tested commit
+        run: echo "TESTED=$(git rev-parse HEAD) TREE=$(git rev-parse HEAD^{tree})"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements.txt
+      - name: Start a disposable runner-local PostgreSQL 16 on loopback
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/postgres ]; then
+            sudo apt-get update -q && sudo apt-get install -y -q postgresql-16
+          fi
+          sudo systemctl start postgresql.service
+          for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
+          sudo -u postgres /usr/lib/postgresql/16/bin/psql -X -q -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE drill_superuser LOGIN SUPERUSER PASSWORD 'drill_superuser'" \
+            -c "CREATE DATABASE drill_superuser OWNER drill_superuser"
+          psql -X -At "$TEST_POSTGRES_DSN" -c "SELECT 'server ' || current_setting('server_version') || ' at ' || coalesce(host(inet_server_addr()), 'socket')"
+      - name: Select PostgreSQL 16 client tools
+        run: |
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          /usr/lib/postgresql/16/bin/pg_restore --version
+          echo "CLOUD_PG_BIN=/usr/lib/postgresql/16/bin" >> "$GITHUB_ENV"
+      - name: Backup tests (tool skips are failures here)
+        run: |
+          python -m pytest -q -rs backend/tests/test_cloud_backup.py --junitxml "$RUNNER_TEMP/backup-junit.xml"
+          python "$RUNNER_TEMP/ci-scripts/audit_skips.py" "$RUNNER_TEMP/backup-junit.xml"
+      - name: Run the drill and require every check to pass
+        working-directory: backend
+        run: |
+          status=0; python scripts/cloud_backup.py drill > "$RUNNER_TEMP/drill.json" || status=$?
+          python - "$RUNNER_TEMP/drill.json" <<'EOF'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          for entry in report.get("checks", []):
+              print(("PASS " if entry["ok"] else "FAIL ") + entry["check"])
+          print("approved_top:", report.get("approved_top"))
+          print("timings:", json.dumps(report.get("timings")))
+          print("sizes:", json.dumps(report.get("sizes")))
+          failed = [e for e in report.get("checks", []) if not e["ok"]]
+          print(f"checks: {len(report.get('checks', []))} passed={len(report.get('checks', [])) - len(failed)} failed={len(failed)}")
+          sys.exit(0 if report.get("ok") and report.get("checks") and not failed else 1)
+          EOF
+          exit $status
+      - name: Refuse a stale baseline after the drill
+        if: ${{ !inputs.ref }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_SHA: ${{ steps.target.outputs.main_sha }}
+          PRS: ${{ steps.target.outputs.prs }}
+          HEADS: ${{ steps.target.outputs.heads }}
+        run: bash "$RUNNER_TEMP/ci-scripts/release_target.sh" recheck

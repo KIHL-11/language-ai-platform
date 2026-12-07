@@ -1,15 +1,35 @@
-# Cloud browser E2E — Gate 1 (Draft / NOT RELEASE APPROVAL)
+# Cloud browser E2E — permanent release gate (NOT RELEASE APPROVAL)
 
-## Current status (2026-11-26)
-- Application baseline under test: `f78170388a3c2a91c19d78fc5878efd601cd6395` (`E2E_APP_SHA` in the sandbox workflow).
-  The job reads main's current tip from the GitHub API and fails if the pin differs, so an old main is never reported as the current one.
-- Executed in the hosted disposable sandbox: 8 browser tests (7 before and 1 after a real service restart),
-  all passing on the `ubuntu-24.04` runner (first full pass: run 45899875803 at harness `e9dca10`).
-- Sanitized HTTP evidence is written to `$E2E_EVIDENCE_DIR/<phase>/*.json`, checked by
-  `scripts/verify_evidence.mjs`, and uploaded as the `browser-e2e-http-evidence` artifact. A missing or unsafe
-  evidence file fails the job.
-- Limitations that still apply: the sandbox migrates only to 0009, not to the production minimum 0014; one runner
-  image; synthetic accounts only; this is **not** the historical 61/61 suite and not a release approval.
+## Current status (2026-11-29) — permanent release gate (no pins)
+- What is tested is resolved at run time, not pinned in the workflow:
+  - a push to main tests main itself;
+  - a PR tests its head merged into the **current** main tip;
+  - a manual dispatch can target `main`, one PR, or several PRs merged in order.
+- The candidate is rebuilt deterministically in every job and must equal the resolved commit and tree.
+- Main and every PR head are re-checked before and after the browser checks, and again in the gate. A moved
+  baseline fails; it is never reported as a pass. See `docs/CLOUD-RELEASE-GATE.md`.
+- Matrix `db_profile`: `0009` (candidate code on a schema without Library RLS: deploy-before-migrate) and `0014`
+  (Library RLS on). The migration target and `CLOUD_STORAGE_MINIMUM_VERSION` are the same value. The preparer
+  refuses a 0014 profile on code that does not approve 0014, and asserts FORCE RLS on exactly the expected tables.
+- Per profile, exactly 7 + 1 + 1 + 1 Playwright tests (20 executions in total), with no skips and no flaky tests.
+  `scripts/require_test_counts.mjs` checks this on the JSON report. The phases:
+  - the original 8 tests: 7 before a real restart, 1 after it;
+  - `@upgrade`, the #97 regression (owner audio served, other account 404, deleting an item makes its audio and
+    the item 404, the other audio stays intact), with `scripts/verify_outbox_retention.py` (exactly 11 checks);
+  - `@upgrade-restart`: the state after the restart.
+- Evidence per profile: `browser-e2e-http-evidence-<profile>`. Manifests record `app_sha`, `app_tree`, `db_profile`
+  and `harness_sha`; the harness is the candidate's own `e2e/`.
+- The `Browser E2E gate (0009 + 0014)` job is the only check to read. Its decision is
+  `scripts/release_gate_verdict.mjs`, which has 33 unit tests.
+- Scanner tests: exactly 26 (the original 23 plus 3 upgrade-phase tests), checked in CI with zero skips.
+- Still not covered: the historical 61/61 suite, production TLS/proxy, real email, and audio replacement through
+  the browser (there is no public upload endpoint; backend tests cover it). Not a release approval.
+
+## Gate 2 status (2026-11-29, superseded by the permanent gate)
+- Pinned to main `2f683ee` (tree `7d0c1f3`), run 46306646149: 0009 and 0014 each 10/10, outbox 11/11; merged in #102.
+
+## Gate 1 status (2026-11-26, superseded)
+- Baseline `f781703`, migration 0009 only, 8 tests passing on `ubuntu-24.04` (run 45899875803 and later).
 
 ## History
 - Original reproduction baseline: `8403a3b76b8cf630109acd2431ff0119929bf30f`.
@@ -21,7 +41,7 @@
 ## Safety preconditions
 - One-time isolated PostgreSQL 16 instance, synthetic test account, sandbox email provider.
 - Never point `E2E_BASE_URL` at production, reuse production secrets, or use real user records.
-- Owner authorized disposable testing on 2026-11-25. Only the dedicated hosted CI sandbox may migrate its fresh loopback PostgreSQL 16 database to 0009; all other database targets remain forbidden.
+- Owner authorized disposable testing on 2026-11-25. Only the dedicated hosted CI sandbox may migrate its fresh loopback PostgreSQL 16 database (to 0009, and to 0014 for the 0014 profile, authorized 2026-11-28); all other database targets remain forbidden.
 - Provide a Playwright `storageState` JSON captured for a dedicated synthetic **authenticated** account outside the repository. Never commit state or secrets.
 - The sandbox domain heuristic in config is a guardrail, NOT a guarantee of isolation. Operator must independently verify routing and credentials.
 
