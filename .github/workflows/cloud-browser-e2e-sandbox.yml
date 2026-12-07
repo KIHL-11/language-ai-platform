@@ -350,16 +350,13 @@ jobs:
           pattern: browser-e2e-http-evidence-*
           path: ${{ runner.temp }}/gate
       - name: Re-read main and the PR heads after the browser checks
+        # Same eligibility rules as resolve: a PR that was closed, retargeted away
+        # from main or moved is reported as ineligible or changed, and fails the verdict.
         id: live
         env:
           GH_TOKEN: ${{ github.token }}
           PRS: ${{ needs.resolve.outputs.prs }}
-        run: |
-          main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha || true)"
-          heads=""
-          for pr in $PRS; do heads="${heads:+$heads }$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq .head.sha || echo unreadable)"; done
-          echo "main=$main" >> "$GITHUB_OUTPUT"
-          echo "heads=$heads" >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/release_target.sh live
       - name: Release gate verdict
         env:
           RESOLVE_RESULT: ${{ needs.resolve.result }}

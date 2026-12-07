@@ -12,6 +12,9 @@
 #                                 to equal EXPECT_APP_SHA / EXPECT_APP_TREE
 #   release_target.sh recheck  -> fails unless main and every PR head are still
 #                                 exactly what was resolved (stale baseline)
+#   release_target.sh live     -> final read for the gate verdict: main and the
+#                                 PR heads, with closed/retargeted/foreign PRs
+#                                 reported as ineligible (never exits early)
 #
 # Inputs (environment): GH_TOKEN, GITHUB_REPOSITORY, EVENT_NAME, SELF_SHA,
 # SELF_REF, EVENT_PR, EVENT_PR_HEAD, IN_TARGET, IN_EXPECTED_MAIN,
@@ -131,10 +134,34 @@ recheck() {
   echo "baseline unchanged"
 }
 
+live() {
+  # Final read for the gate verdict: never exits early, so the verdict always
+  # runs. A PR that is no longer open, no longer targets main or no longer
+  # comes from this repository is reported as an "ineligible:#N:..." token,
+  # which can never equal a resolved head SHA, so the verdict fails it as a
+  # stale candidate instead of certifying a PR that cannot be merged into main.
+  local main heads="" info state base head_repo head
+  main="$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha 2>/dev/null || echo unreadable)"
+  for pr in ${PRS:-}; do
+    if info="$(gh api "repos/$repo/pulls/$pr" --jq '[.state, .base.ref, .head.repo.full_name, .head.sha] | @tsv' 2>/dev/null)"; then
+      IFS=$'\t' read -r state base head_repo head <<< "$info"
+      if [ "$state" = "open" ] && [ "$base" = "main" ] && [ "$head_repo" = "$repo" ] && [[ "$head" =~ $sha_re ]]; then
+        heads="${heads:+$heads }$head"
+      else
+        heads="${heads:+$heads }ineligible:#$pr:${state:-?}:${base:-?}"
+      fi
+    else
+      heads="${heads:+$heads }unreadable:#$pr"
+    fi
+  done
+  out main "$main"; out heads "$heads"
+}
+
 case "${1:-}" in
   resolve) resolve ;;
   build) build ;;
   verify) verify ;;
   recheck) recheck ;;
-  *) die "usage: release_target.sh resolve|build|verify|recheck" ;;
+  live) live ;;
+  *) die "usage: release_target.sh resolve|build|verify|recheck|live" ;;
 esac
