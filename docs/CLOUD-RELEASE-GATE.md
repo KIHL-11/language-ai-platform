@@ -53,11 +53,13 @@ The browser jobs are no longer limited to the two gate branches or to `e2e/**` p
 |---|---|---|---|
 | `Browser E2E gate (0009 + 0014)` | `cloud-browser-e2e-sandbox.yml` | every PR into main, every push to main | Never skipped. A skipped or cancelled leg turns it red. |
 | `Backup, restore and 0014 rollback drill` | `cloud-backup-drill.yml` | every PR into main, every push to main (path filter removed) | Single job, never skipped. It tests the same exactly-resolved candidate and refuses a stale baseline after the drill. |
-| `Backend and tenant isolation (merge)` | `phase8-cloud-foundation.yml` | every PR into main | Runs the full suite. Matching PostgreSQL 16 tools are required, and any skip outside the allowlist fails it. |
-| `Frontend regression (merge)` | `phase8-cloud-foundation.yml` | every PR into main | Tests, lint and build. |
+| `Backend and tenant isolation (merge)` | `phase8-cloud-foundation.yml` | every PR into main (the `**/*.md` path filter is removed, so docs-only PRs also produce it) | Runs the full suite. Matching PostgreSQL 16 tools are required, and any skip outside the allowlist fails it. |
+| `Frontend regression (merge)` | `phase8-cloud-foundation.yml` | every PR into main (no path filter) | Tests, lint and build. |
 | `collection` | `cloud-browser-e2e-collection.yml` | every PR into main, every push to main | Exactly 26 scanner tests, 33 gate tests and 10 discovered browser tests. |
 
 Making these required is a GitHub ruleset change, which needs Owner authorization. This PR does not touch rulesets.
+
+Use `strict_required_status_checks_policy: true` ("require branches to be up to date before merging"). The gate certifies the PR merged into main *as main was when the checks ran*. Check results do not re-run by themselves when main moves later. Without the up-to-date requirement, a PR whose checks passed against an older main could be merged into a newer one that no check has ever seen. With it, every merge is preceded by checks on exactly the result being merged.
 
 ### Backup drill policy
 

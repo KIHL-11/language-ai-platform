@@ -19,8 +19,10 @@ on:
       - "claude/cloud-p15-**"
       - claude/p8-05b-email-auth
       - claude/p8-05b2-account-identity
-    paths-ignore:
-      - "**/*.md"
+    # No path filter: "Backend and tenant isolation (merge)" and "Frontend
+    # regression (merge)" are proposed required checks, and a required check
+    # that never runs (for example on a docs-only PR) would block the merge
+    # forever. See docs/CLOUD-RELEASE-GATE.md.
   push:
     branches:
       - main
