@@ -142,9 +142,9 @@ fi
 for i in $(seq 1 60); do [ -s "$LAP_CA_FILE" ] && break; sleep 1; done
 check "service healthy through the HTTPS front end" wait_healthy
 check "health check --full (incl. runtime preflight)" env LAP_CURRENT=/opt/language-ai/current CLOUD_STORAGE_DATABASE_URL="$runtime_dsn" /opt/language-ai/current/deploy/host/bin/lap-healthcheck --full
-check "exactly one uvicorn worker process, running as user lap" bash -c "[ \"\$(pgrep -u lap -fc 'python -m uvicorn app:app --host 127.0.0.1 --port 8000')\" = 1 ] && [ \"\$(pgrep -fc 'python -m uvicorn app:app --host 127.0.0.1 --port 8000')\" = 1 ]"
+check "exactly one uvicorn worker process, running as user lap" bash -c "[ \"\$(pgrep -fc '^/opt/language-ai/current/venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8000')\" = 1 ] && [ \"\$(pgrep -u lap -fc '^/opt/language-ai/current/venv/bin/python -m uvicorn app:app')\" = 1 ]"
 check "release directory is not writable by the service user" bash -c "! runuser -u lap -- touch /opt/language-ai/current/backend/probe"
-check "app port 8000 is bound to loopback only" bash -c "ss -ltnH 'sport = :8000' | awk '{print \$4}' | grep -qx '127.0.0.1:8000'"
+check "app port 8000 is bound to loopback only (and refused on the host address)" python3 "$here/check-loopback-only.py" 8000
 
 # ------------------------------------------------------------ sign-in and data
 curl_s() { curl -sS --max-time 20 --resolve "$host:$port:127.0.0.1" --cacert "$LAP_CA_FILE" -H "Origin: $origin" "$@"; }
@@ -206,7 +206,7 @@ rm -rf "$tampered" "$broken"
 if [ "$mode" = systemd ]; then journalctl -u language-ai -u caddy --no-pager > "$logdir/journal.log" 2>&1; fi
 check "logs contain no sign-in code" bash -c "! grep -rqF '$code' '$logdir' --exclude=activate-broken.log"
 check "logs contain no database passwords" bash -c "! grep -rqE 'synthetic-(owner|runtime|master)' '$logdir'"
-rss_kb=$(ps -o rss= -p "$(pgrep -u lap -f 'python -m uvicorn app:app --host 127.0.0.1 --port 8000' | head -1)" | tr -d ' ')
+rss_kb=$(ps -o rss= -p "$(pgrep -u lap -f '^/opt/language-ai/current/venv/bin/python -m uvicorn app:app' | head -1)" | tr -d ' ')
 echo "INFO  app RSS after validation: $((rss_kb / 1024)) MB on $(uname -m)"
 
 echo
