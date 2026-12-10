@@ -176,3 +176,15 @@
 1. Owner 按清单第 0 步启用五个 Required Checks 和 strict，然后由 Agent 验证阻断效果。
 2. Owner 审阅并授权合并 #106。
 3. Owner 授权 staging 的 `terraform plan` 和 `apply`，再按 runbook 执行。
+
+## 9. 最终 CI 确认（PR #106 head `adea76a`）
+
+| Run | 工作流 | 结果 |
+|---|---|---|
+| 48615948068 | Deployment validation（isolated, no AWS） | **success**：Terraform 与 Checkov、锁文件，以及两种架构的 release 与部署：**x86_64 39/39、aarch64 39/39**（真实 systemd）；后端测试（release 的 venv）**1053 通过 / 9 跳过**，两种架构相同；两种架构上 `lap-activate` 都执行了 **ROLLED BACK** |
+| 48615948047 | Disposable Cloud Chromium E2E（永久门禁） | success |
+| 48615948302 | Phase 8 cloud foundation | success |
+| 48615948078 | Backup, restore and 0014 rollback drill | success |
+| 48615948077 | Browser E2E dependency and collection gate | success |
+
+本节之后的提交只修改文档，不改变以上结论。
