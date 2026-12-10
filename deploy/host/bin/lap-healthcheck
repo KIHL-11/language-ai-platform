@@ -53,7 +53,7 @@ if [ "${1:-}" = "--watchdog" ]; then
   if [ "$n" -ge 3 ]; then
     echo "3 consecutive failures: restarting language-ai"
     echo 0 > "$state"
-    ${LAP_RESTART_CMD:-systemctl restart language-ai}
+    if [ -n "${LAP_RESTART_CMD:-}" ]; then $LAP_RESTART_CMD; else systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; fi
   fi
 fi
 exit 1

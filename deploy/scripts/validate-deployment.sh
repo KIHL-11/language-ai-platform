@@ -126,8 +126,9 @@ done
 SH
 chmod 0755 "$work/restart-direct"
 export VALIDATE_APP_LOG="$logdir/app.log"
-if [ "$mode" = systemd ]; then export LAP_RESTART_CMD="systemctl restart language-ai"; else export LAP_RESTART_CMD="$work/restart-direct"; fi
-restart_app() { $LAP_RESTART_CMD; }
+# systemd mode uses the tools' own default restart path (reset-failed + restart).
+if [ "$mode" = systemd ]; then unset LAP_RESTART_CMD; else export LAP_RESTART_CMD="$work/restart-direct"; fi
+restart_app() { if [ "$mode" = systemd ]; then systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; else "$work/restart-direct"; fi; }
 stop_app() { if [ "$mode" = systemd ]; then systemctl stop language-ai; else "$work/restart-direct" stop; fi; }
 wait_healthy() { for i in $(seq 1 90); do LAP_CURRENT=/opt/language-ai/current /opt/language-ai/current/deploy/host/bin/lap-healthcheck >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
 
@@ -205,6 +206,7 @@ printf '\nraise RuntimeError("validation: deliberately broken release")\n' >> "$
 (cd "$broken" && find backend frontend deploy -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > MANIFEST.sha256)
 LAP_HEALTH_TIMEOUT=40 CLOUD_STORAGE_DATABASE_URL="$runtime_dsn" "$rel/deploy/host/bin/lap-activate" "$broken" > "$logdir/activate-broken.log" 2>&1
 rc=$?
+sed 's/^/  activate| /' "$logdir/activate-broken.log"
 check "unhealthy release is not reported active (exit $rc)" test "$rc" != 0
 check "automatic rollback to the previous release" grep -q "ROLLED BACK to $sha" "$logdir/activate-broken.log"
 check "current points to the previous release again" bash -c "[ \"\$(readlink -f /opt/language-ai/current)\" = '$rel' ]"

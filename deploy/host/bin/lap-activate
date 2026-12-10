@@ -12,7 +12,13 @@ new="$(readlink -f "${1:?usage: lap-activate <release-dir>}")"
 root="${LAP_ROOT:-/opt/language-ai}"
 current="$root/current"
 timeout="${LAP_HEALTH_TIMEOUT:-120}"
-restart="${LAP_RESTART_CMD:-systemctl restart language-ai}"
+# A crash-looping bad release can exhaust the unit's start limit
+# (StartLimitBurst); clear it so the rollback restart is not refused.
+restart_service() {
+  if [ -n "${LAP_RESTART_CMD:-}" ]; then $LAP_RESTART_CMD; return; fi
+  systemctl reset-failed language-ai 2>/dev/null || true
+  systemctl restart language-ai
+}
 log() { echo "lap-activate: $*"; }
 
 [ -f "$new/RELEASE.json" ] || { log "no RELEASE.json in $new"; exit 1; }
@@ -40,7 +46,7 @@ healthy() {
 
 log "activating $(basename "$new") (previous: ${previous:+$(basename "$previous")})"
 switch_to "$new"
-$restart
+restart_service
 if healthy; then
   ln -sfn "${previous:-$new}" "$root/previous.next" && mv -T "$root/previous.next" "$root/previous"
   log "ACTIVE $(basename "$new")"
@@ -52,6 +58,6 @@ if [ -z "$previous" ] || [ "$previous" = "$new" ]; then
   log "no previous release to roll back to"; exit 1
 fi
 switch_to "$previous"
-$restart
+restart_service
 if healthy; then log "ROLLED BACK to $(basename "$previous")"; else log "ROLLBACK ALSO UNHEALTHY: page the operator"; fi
 exit 1
