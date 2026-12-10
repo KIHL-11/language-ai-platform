@@ -43,6 +43,14 @@ XDG_CONFIG_HOME=/var/lib/caddy-validate-config caddy stop >/dev/null 2>&1 || tru
 rm -rf /opt/language-ai/releases/* /opt/language-ai/current /opt/language-ai/previous /var/lib/language-ai/outbox
 id lap >/dev/null 2>&1 || useradd --system --home-dir /var/lib/language-ai --shell /usr/sbin/nologin lap
 install -d -m 0755 /opt/language-ai /opt/language-ai/releases /etc/language-ai
+# What cloud-init writes on EC2 (deploy/terraform/templates/cloud-init.yaml.tftpl);
+# language-ai-secrets.service requires it and must not start without it.
+cat > /etc/language-ai/instance.env <<ENV
+LAP_ENV=staging
+LAP_REGION=eu-central-1
+LAP_APP_HOSTNAME=localhost
+LAP_RELEASE_BUCKET=validation-none
+ENV
 install -d -m 0750 -o lap -g lap /srv/media /var/lib/language-ai /var/lib/language-ai/cache /var/lib/language-ai/storage /var/lib/language-ai/media
 install -d -m 0750 -o root -g lap /run/language-ai   # same owner/mode as the secrets unit's RuntimeDirectory
 tar -xzf "$tarball" -C /opt/language-ai/releases
@@ -207,7 +215,7 @@ rm -rf "$tampered" "$broken"
 
 # ----------------------------------------------------------------------- logs
 if [ "$mode" = systemd ]; then journalctl -u language-ai -u caddy --no-pager > "$logdir/journal.log" 2>&1; fi
-check "logs contain no sign-in code" bash -c "! grep -rqF '$code' '$logdir' --exclude=activate-broken.log"
+check "logs contain no sign-in code" bash -c "[ -n '$code' ] && ! grep -rqF '$code' '$logdir' --exclude=activate-broken.log"
 check "logs contain no database passwords" bash -c "! grep -rqE 'synthetic-(owner|runtime|master)' '$logdir'"
 rss_kb=$(ps -o rss= -p "$(pgrep -u lap -f '^/opt/language-ai/current/venv/bin/python -m uvicorn app:app' | head -1)" | tr -d ' ')
 echo "INFO  app RSS after validation: $((rss_kb / 1024)) MB on $(uname -m)"
