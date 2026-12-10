@@ -1,0 +1,40 @@
+# Caddy front end for the single FastAPI process.
+#  - Automatic HTTPS (Let's Encrypt) for {$LAP_APP_HOSTNAME}; HTTP redirects to HTTPS.
+#  - Host is preserved and X-Forwarded-* are set by Caddy itself (client-supplied
+#    X-Forwarded-* are not trusted: no trusted_proxies configured), so the app's
+#    https/origin check sees exactly https://{$LAP_APP_HOSTNAME}.
+#  - LAP_TLS: ACME account e-mail in real environments (automatic certificates);
+#    "internal" (local CA) is for isolated validation only, never in staging or production.
+{
+	admin localhost:2019 
+	{$LAP_CADDY_GLOBAL}
+}
+
+{$LAP_APP_HOSTNAME}{$LAP_HTTPS_PORT} {
+	tls {$LAP_TLS}
+	encode zstd gzip
+	request_body {
+		max_size 64MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), geolocation=(), payment=()"
+		-Server
+	}
+	# No active upstream health check: Caddy would probe 127.0.0.1:8000 without
+	# the public Host and X-Forwarded-Proto, which the app's session boundary
+	# (correctly) refuses, marking the only upstream down. Health is handled by
+	# systemd (Restart=always) and language-ai-healthcheck.timer.
+	reverse_proxy 127.0.0.1:8000 {
+		transport http {
+			read_timeout 300s
+		}
+	}
+	log {
+		output stdout
+		format json
+	}
+}

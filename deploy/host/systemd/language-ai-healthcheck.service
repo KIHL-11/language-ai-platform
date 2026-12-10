@@ -1,0 +1,8 @@
+[Unit]
+Description=Language AI: health check through the HTTPS front end (restarts the app after 3 consecutive failures)
+After=language-ai.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/language-ai/app.env
+ExecStart=/opt/language-ai/current/deploy/host/bin/lap-healthcheck --watchdog

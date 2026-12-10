@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Activate an installed release with automatic rollback.
+#   lap-activate /opt/language-ai/releases/<sha>
+# 1. verify the release manifest (architecture, Python, file hashes);
+# 2. runtime preflight with the NEW release's code (refuses a schema the new code
+#    does not approve - migrations are never run by a deploy, see lap-migrate);
+# 3. atomically switch /opt/language-ai/current, restart the service;
+# 4. health check (lap-healthcheck --full) for up to LAP_HEALTH_TIMEOUT seconds;
+# 5. on failure: switch back to the previous release, restart, re-check, exit 1.
+set -euo pipefail
+new="$(readlink -f "${1:?usage: lap-activate <release-dir>}")"
+root="${LAP_ROOT:-/opt/language-ai}"
+current="$root/current"
+timeout="${LAP_HEALTH_TIMEOUT:-120}"
+restart="${LAP_RESTART_CMD:-systemctl restart language-ai}"
+log() { echo "lap-activate: $*"; }
+
+[ -f "$new/RELEASE.json" ] || { log "no RELEASE.json in $new"; exit 1; }
+want_arch=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["arch"])' "$new/RELEASE.json")
+[ "$want_arch" = "$(uname -m)" ] || { log "release is for $want_arch, host is $(uname -m)"; exit 1; }
+(cd "$new" && sha256sum --quiet -c MANIFEST.sha256) || { log "release files do not match MANIFEST.sha256"; exit 1; }
+"$new/venv/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12)' || { log "release venv is not Python 3.12"; exit 1; }
+
+if [ -n "${CLOUD_STORAGE_DATABASE_URL:-}" ]; then
+  (cd "$new/backend" && CLOUD_RUNTIME_DATABASE_URL="$CLOUD_STORAGE_DATABASE_URL" \
+     "$new/venv/bin/python" scripts/cloud_db.py preflight --minimum "${CLOUD_STORAGE_MINIMUM_VERSION:-0014}" >/dev/null) \
+    || { log "runtime preflight refused by the new release; not activating"; exit 1; }
+fi
+
+previous="$(readlink -f "$current" 2>/dev/null || true)"
+switch_to() { ln -sfn "$1" "$current.next" && mv -T "$current.next" "$current"; }
+healthy() {
+  local deadline=$(( $(date +%s) + timeout ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if LAP_CURRENT="$current" "$root/current/deploy/host/bin/lap-healthcheck" --full >/dev/null 2>&1; then return 0; fi
+    sleep 3
+  done
+  return 1
+}
+
+log "activating $(basename "$new") (previous: ${previous:+$(basename "$previous")})"
+switch_to "$new"
+$restart
+if healthy; then
+  ln -sfn "${previous:-$new}" "$root/previous.next" && mv -T "$root/previous.next" "$root/previous"
+  log "ACTIVE $(basename "$new")"
+  exit 0
+fi
+
+log "health check failed for $(basename "$new")"
+if [ -z "$previous" ] || [ "$previous" = "$new" ]; then
+  log "no previous release to roll back to"; exit 1
+fi
+switch_to "$previous"
+$restart
+if healthy; then log "ROLLED BACK to $(basename "$previous")"; else log "ROLLBACK ALSO UNHEALTHY: page the operator"; fi
+exit 1

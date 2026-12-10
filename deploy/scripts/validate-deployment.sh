@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Isolated end-to-end validation of the Linux deployment on ONE disposable host.
+# Never touches AWS. Synthetic data, synthetic credentials, loopback services.
+#
+#   sudo validate-deployment.sh <release-tarball> systemd   # real systemd units (CI VM)
+#   sudo validate-deployment.sh <release-tarball> direct    # no systemd (containers)
+#
+# Needs: a local PostgreSQL 16 superuser DSN in VALIDATE_PG_SUPERUSER_URL (used
+# ONLY to create an RDS-like master role: NOSUPERUSER, CREATEROLE, CREATEDB,
+# NOBYPASSRLS), caddy, curl, python3. Uses the production paths
+# (/opt/language-ai, /srv/media, /etc/language-ai, /run/language-ai), so only
+# run it on a throwaway machine.
+#
+# Checks (each PASS/FAIL; exit 1 on any FAIL):
+#   roles: master without superuser/BYPASSRLS creates owner + runtime roles;
+#          migrations as owner; runtime preflight at 0014
+#   secrets: allowlisted names only, 0640/0400 files, unknown names refused
+#   service: single uvicorn worker as user lap, release read-only, media on /srv/media
+#   https: Caddy front end healthy; direct plain-http bypass refused by the boundary
+#   auth: e-mail sign-in through HTTPS (sandbox outbox), /me, Library list via runtime role
+#   persistence: session and data survive a service restart
+#   recovery: kill -9 -> restarted (systemd mode); watchdog restarts after 3 failures
+#   deploy: tampered release refused; unhealthy release rolled back automatically
+#   logs: no sign-in code, password or DSN in the service and proxy logs
+set -uo pipefail
+tarball="$(readlink -f "${1:?release tarball}")"; mode="${2:?systemd|direct}"
+case "$mode" in systemd|direct) ;; *) echo "mode must be systemd or direct" >&2; exit 2 ;; esac
+: "${VALIDATE_PG_SUPERUSER_URL:?}"
+here="$(cd "$(dirname "$0")" && pwd)"
+pass=0; fail=0; failures=()
+ok() { pass=$((pass + 1)); echo "PASS  $*"; }
+bad() { fail=$((fail + 1)); failures+=("$*"); echo "FAIL  $*"; }
+check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+host=localhost; port=8443; origin="https://$host:$port"
+work="$(mktemp -d)"; chmod 0755 "$work"
+logdir="${VALIDATE_LOG_DIR:-$work/logs}"; mkdir -p "$logdir"
+
+# ---------------------------------------------------------------- host layout
+# Clean leftovers of a previous validation run on this throwaway host.
+pkill -f "uvicorn app:app --host 127.0.0.1 --port 8000" 2>/dev/null || true
+for m in $(awk '$2 ~ "^/opt/language-ai/releases/" {print $2}' /proc/mounts); do umount "$m" 2>/dev/null || true; done
+XDG_CONFIG_HOME=/var/lib/caddy-validate-config caddy stop >/dev/null 2>&1 || true
+rm -rf /opt/language-ai/releases/* /opt/language-ai/current /opt/language-ai/previous /var/lib/language-ai/outbox
+id lap >/dev/null 2>&1 || useradd --system --home-dir /var/lib/language-ai --shell /usr/sbin/nologin lap
+install -d -m 0755 /opt/language-ai /opt/language-ai/releases /etc/language-ai
+install -d -m 0750 -o lap -g lap /srv/media /var/lib/language-ai /var/lib/language-ai/cache /var/lib/language-ai/storage /var/lib/language-ai/media
+install -d -m 0750 -o root -g lap /run/language-ai
+tar -xzf "$tarball" -C /opt/language-ai/releases
+sha="$(tar -tzf "$tarball" | head -1 | cut -d/ -f1)"
+rel="/opt/language-ai/releases/$sha"
+chown -R root:root "$rel"; chmod -R go-w "$rel"
+ln -sfn "$rel" /opt/language-ai/current
+check "release manifest verifies after extraction" bash -c "cd '$rel' && sha256sum --quiet -c MANIFEST.sha256"
+
+# ----------------------------------------------------- database: RDS-like roles
+psql_su() { psql "$VALIDATE_PG_SUPERUSER_URL" -X -q -v ON_ERROR_STOP=1 "$@"; }
+pg_host_part="$(python3 -c 'import sys,urllib.parse as u;p=u.urlsplit(sys.argv[1]);print(f"{p.hostname}:{p.port or 5432}")' "$VALIDATE_PG_SUPERUSER_URL")"
+psql_su -c "DROP DATABASE IF EXISTS lap" -c "DROP DATABASE IF EXISTS lap_admin" -c "DROP ROLE IF EXISTS lap_app" -c "DROP ROLE IF EXISTS lap_owner" -c "DROP ROLE IF EXISTS lap_master" \
+        -c "CREATE ROLE lap_master LOGIN NOSUPERUSER CREATEROLE CREATEDB NOBYPASSRLS NOREPLICATION PASSWORD 'synthetic-master'" \
+        -c "CREATE DATABASE lap_admin OWNER lap_master"
+master="postgresql://lap_master:synthetic-master@$pg_host_part/lap_admin"
+check "RDS-like master has no SUPERUSER/BYPASSRLS" bash -c "[ \"\$(psql '$master' -Atc \"select rolsuper::int + rolbypassrls::int from pg_roles where rolname=current_user\")\" = 0 ]"
+check "create-roles.sql runs as the RDS-like master" psql "$master" -X -q -v ON_ERROR_STOP=1 -f "$rel/deploy/host/sql/create-roles.sql"
+psql "$master" -X -q -c "ALTER ROLE lap_owner PASSWORD 'synthetic-owner'" -c "ALTER ROLE lap_app LOGIN PASSWORD 'synthetic-runtime'" >/dev/null
+owner_dsn="postgresql://lap_owner:synthetic-owner@$pg_host_part/lap"
+runtime_dsn="postgresql://lap_app:synthetic-runtime@$pg_host_part/lap"
+check "lap-migrate refuses apply without --yes" bash -c "! CLOUD_ADMIN_DATABASE_URL='$owner_dsn' '$rel/deploy/host/bin/lap-migrate' apply --target 0014"
+check "lap-migrate refuses when admin DSN equals runtime DSN" bash -c "! CLOUD_ADMIN_DATABASE_URL='$runtime_dsn' CLOUD_STORAGE_DATABASE_URL='$runtime_dsn' '$rel/deploy/host/bin/lap-migrate' plan"
+check "migrations 0001-0014 applied as lap_owner" env CLOUD_ADMIN_DATABASE_URL="$owner_dsn" "$rel/deploy/host/bin/lap-migrate" apply --target 0014 --yes
+check "runtime grants applied by lap_owner" bash -c "cd '$rel/backend' && CLOUD_ADMIN_DATABASE_URL='$owner_dsn' '$rel/venv/bin/python' scripts/cloud_db.py grant-runtime --role lap_app"
+check "runtime-role preflight at 0014" bash -c "cd '$rel/backend' && CLOUD_RUNTIME_DATABASE_URL='$runtime_dsn' '$rel/venv/bin/python' scripts/cloud_db.py preflight --minimum 0014 | grep -q '\"ok\": true'"
+check "all tables owned by lap_owner (not the master)" bash -c "[ \"\$(psql '$owner_dsn' -Atc \"select string_agg(distinct pg_get_userbyid(relowner), ',') from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and relkind='r'\")\" = lap_owner ]"
+
+# ------------------------------------------------------------------- secrets
+cat > "$work/secrets.json" <<JSON
+{"runtime_database_url": "$runtime_dsn", "auth_code_key": "$(openssl rand -hex 32)", "smtp_username": "synthetic", "smtp_password": "synthetic-smtp-password"}
+JSON
+echo '{"runtime_database_url": "x", "auth_code_key": "y", "owner_database_url": "z"}' > "$work/secrets-bad.json"
+check "unknown secret names are refused" bash -c "! LAP_SECRETS_JSON='$work/secrets-bad.json' LAP_RUNTIME_DIR='$work' '$rel/deploy/host/bin/lap-fetch-secrets'"
+check "secrets materialised from the allowlist" env LAP_SECRETS_JSON="$work/secrets.json" "$rel/deploy/host/bin/lap-fetch-secrets"
+check "secrets.env is 0640 root:lap" bash -c "[ \"\$(stat -c '%a %U %G' /run/language-ai/secrets.env)\" = '640 root lap' ]"
+check "smtp-password is 0400 lap:lap" bash -c "[ \"\$(stat -c '%a %U %G' /run/language-ai/smtp-password)\" = '400 lap lap' ]"
+
+# Validation-only app configuration: loopback origin, sandbox e-mail outbox.
+cat > /etc/language-ai/app.env <<ENV
+LAP_ENV=validation
+LAP_APP_HOSTNAME=$host
+LAP_HTTPS_PORT=:$port
+LAP_HTTPS_PORT_NUM=$port
+LAP_TLS=internal
+LAP_CADDY_GLOBAL=skip_install_trust
+CLOUD_SESSION_ORIGIN=$origin
+AI_MODE=mock
+LANGUAGE_AI_STAGING=1
+CLOUD_EMAIL_DELIVERY=sandbox-directory
+CLOUD_EMAIL_SANDBOX_DIR=/var/lib/language-ai/outbox
+ENV
+# The SMTP settings in secrets.env are ignored: CLOUD_EMAIL_DELIVERY selects the outbox.
+
+# --------------------------------------------------------------- service + proxy
+set -a; . "$rel/deploy/host/env/common.env"; . /etc/language-ai/app.env; set +a
+cat > "$work/restart-direct" <<'SH'
+#!/usr/bin/env bash
+# Direct-mode stand-in for "systemctl restart language-ai" (no systemd as PID 1).
+pkill -f "uvicorn app:app --host 127.0.0.1 --port 8000" || true
+for i in $(seq 1 20); do pgrep -f "uvicorn app:app --host 127.0.0.1 --port 8000" >/dev/null || break; sleep 1; done
+[ "${1:-}" = stop ] && exit 0
+# Emulate the unit's BindPaths (state directories over the read-only release).
+for d in storage media; do
+  mountpoint -q /opt/language-ai/current/backend/$d || mount --bind /var/lib/language-ai/$d "$(readlink -f /opt/language-ai/current)/backend/$d"
+done
+( set -a; . /opt/language-ai/current/deploy/host/env/common.env; . /etc/language-ai/app.env; . /run/language-ai/secrets.env; set +a
+  cd /opt/language-ai/current/backend
+  exec setsid runuser -u lap -- /opt/language-ai/current/venv/bin/python -m uvicorn app:app \
+    --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 \
+    --no-server-header --timeout-graceful-shutdown 20 ) >> "${VALIDATE_APP_LOG:?}" 2>&1 < /dev/null &
+SH
+chmod 0755 "$work/restart-direct"
+export VALIDATE_APP_LOG="$logdir/app.log"
+if [ "$mode" = systemd ]; then export LAP_RESTART_CMD="systemctl restart language-ai"; else export LAP_RESTART_CMD="$work/restart-direct"; fi
+restart_app() { $LAP_RESTART_CMD; }
+stop_app() { if [ "$mode" = systemd ]; then systemctl stop language-ai; else "$work/restart-direct" stop; fi; }
+wait_healthy() { for i in $(seq 1 90); do LAP_CURRENT=/opt/language-ai/current /opt/language-ai/current/deploy/host/bin/lap-healthcheck >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
+
+if [ "$mode" = systemd ]; then
+  cp /etc/language-ai/app.env "$work/app.env.validation"
+  "$rel/deploy/host/bin/lap-install-host" "$rel" staging >/dev/null
+  cp "$work/app.env.validation" /etc/language-ai/app.env   # keep the validation origin, not the staging template
+  install -d /etc/systemd/system/language-ai-secrets.service.d
+  printf '[Service]\nEnvironment=LAP_SECRETS_JSON=%s\n' "$work/secrets.json" > /etc/systemd/system/language-ai-secrets.service.d/validate.conf
+  systemctl daemon-reload
+  check "systemd units verify" systemd-analyze verify /etc/systemd/system/language-ai.service /etc/systemd/system/language-ai-secrets.service /etc/systemd/system/language-ai-healthcheck.service /etc/systemd/system/language-ai-healthcheck.timer
+  systemctl restart language-ai-secrets.service caddy
+  systemctl restart language-ai
+  export LAP_CA_FILE=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+else
+  XDG_DATA_HOME=/var/lib/caddy-validate XDG_CONFIG_HOME=/var/lib/caddy-validate-config \
+    caddy start --adapter caddyfile --config "$rel/deploy/host/caddy/Caddyfile" >> "$logdir/caddy.log" 2>&1
+  export LAP_CA_FILE=/var/lib/caddy-validate/caddy/pki/authorities/local/root.crt
+  "$work/restart-direct"
+fi
+for i in $(seq 1 60); do [ -s "$LAP_CA_FILE" ] && break; sleep 1; done
+check "service healthy through the HTTPS front end" wait_healthy
+check "health check --full (incl. runtime preflight)" env LAP_CURRENT=/opt/language-ai/current CLOUD_STORAGE_DATABASE_URL="$runtime_dsn" /opt/language-ai/current/deploy/host/bin/lap-healthcheck --full
+check "exactly one uvicorn worker process, running as user lap" bash -c "[ \"\$(pgrep -u lap -fc 'python -m uvicorn app:app --host 127.0.0.1 --port 8000')\" = 1 ] && [ \"\$(pgrep -fc 'python -m uvicorn app:app --host 127.0.0.1 --port 8000')\" = 1 ]"
+check "release directory is not writable by the service user" bash -c "! runuser -u lap -- touch /opt/language-ai/current/backend/probe"
+check "app port 8000 is bound to loopback only" bash -c "ss -ltnH 'sport = :8000' | awk '{print \$4}' | grep -qx '127.0.0.1:8000'"
+
+# ------------------------------------------------------------ sign-in and data
+curl_s() { curl -sS --max-time 20 --resolve "$host:$port:127.0.0.1" --cacert "$LAP_CA_FILE" -H "Origin: $origin" "$@"; }
+jar="$work/cookies"
+email="validate-$(openssl rand -hex 4)@example.test"
+start=$(curl_s -c "$jar" -b "$jar" -H 'Content-Type: application/json' -d "{\"email\":\"$email\"}" "$origin/api/account/email/start")
+challenge=$(python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get("challenge_id",""))' "$start" 2>/dev/null)
+check "e-mail sign-in started through HTTPS" test -n "$challenge"
+sleep 1
+codefile=$(ls -t /var/lib/language-ai/outbox/*.txt 2>/dev/null | head -1)
+code=$(sed -n 's/^Code: //p' "$codefile" 2>/dev/null | tr -d '-' | head -1)
+check "sandbox outbox received the code (validation only)" test -n "$code"
+verify=$(curl_s -c "$jar" -b "$jar" -H 'Content-Type: application/json' -d "{\"challenge_id\":\"$challenge\",\"code\":\"$code\"}" -o /dev/null -w '%{http_code}' "$origin/api/account/email/verify")
+check "sign-in verified (HTTP $verify)" test "$verify" = 200
+me=$(curl_s -b "$jar" "$origin/api/account/me")
+check "/api/account/me returns the signed-in user" grep -q '"user_id"' <<<"$me"
+lib=$(curl_s -b "$jar" -o /dev/null -w '%{http_code}' "$origin/api/library/items")
+check "Library list via the runtime role (HTTP $lib)" test "$lib" = 200
+
+restart_app
+check "service healthy after restart" wait_healthy
+me2=$(curl_s -b "$jar" "$origin/api/account/me")
+check "session persists across a service restart" grep -q '"user_id"' <<<"$me2"
+
+# -------------------------------------------------------- recovery behaviour
+if [ "$mode" = systemd ]; then
+  pid=$(systemctl show -p MainPID --value language-ai); kill -9 "$pid"
+  sleep 6
+  check "systemd restarted the app after kill -9" bash -c "[ \"\$(systemctl show -p MainPID --value language-ai)\" != '$pid' ] && [ \"\$(systemctl is-active language-ai)\" = active ]"
+  check "healthy after crash recovery" wait_healthy
+else
+  ok "kill -9 recovery is covered by Restart=always (systemd mode only)"
+fi
+stop_app
+rm -f /run/language-ai/health-failures
+for i in 1 2 3; do LAP_CURRENT=/opt/language-ai/current /opt/language-ai/current/deploy/host/bin/lap-healthcheck --watchdog >/dev/null 2>&1; done
+check "watchdog restarted the stopped app after 3 failures" wait_healthy
+
+# ------------------------------------------------------- deploys and rollback
+tampered=/opt/language-ai/releases/tampered-$sha
+cp -a "$rel" "$tampered"; echo "# tampered" >> "$tampered/backend/app.py"
+check "tampered release is refused (manifest mismatch)" bash -c "! LAP_RESTART_CMD=true '$rel/deploy/host/bin/lap-activate' '$tampered'"
+check "current release unchanged after refusal" bash -c "[ \"\$(readlink -f /opt/language-ai/current)\" = '$rel' ]"
+broken=/opt/language-ai/releases/broken-$sha
+cp -a "$rel" "$broken"
+printf '\nraise RuntimeError("validation: deliberately broken release")\n' >> "$broken/backend/app.py"
+(cd "$broken" && find backend frontend deploy -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > MANIFEST.sha256)
+LAP_HEALTH_TIMEOUT=40 CLOUD_STORAGE_DATABASE_URL="$runtime_dsn" "$rel/deploy/host/bin/lap-activate" "$broken" > "$logdir/activate-broken.log" 2>&1
+rc=$?
+check "unhealthy release is not reported active (exit $rc)" test "$rc" != 0
+check "automatic rollback to the previous release" grep -q "ROLLED BACK to $sha" "$logdir/activate-broken.log"
+check "current points to the previous release again" bash -c "[ \"\$(readlink -f /opt/language-ai/current)\" = '$rel' ]"
+check "healthy after rollback" wait_healthy
+me3=$(curl_s -b "$jar" "$origin/api/account/me")
+check "session still valid after rollback" grep -q '"user_id"' <<<"$me3"
+rm -rf "$tampered" "$broken"
+
+# ----------------------------------------------------------------------- logs
+if [ "$mode" = systemd ]; then journalctl -u language-ai -u caddy --no-pager > "$logdir/journal.log" 2>&1; fi
+check "logs contain no sign-in code" bash -c "! grep -rqF '$code' '$logdir' --exclude=activate-broken.log"
+check "logs contain no database passwords" bash -c "! grep -rqE 'synthetic-(owner|runtime|master)' '$logdir'"
+rss_kb=$(ps -o rss= -p "$(pgrep -u lap -f 'python -m uvicorn app:app --host 127.0.0.1 --port 8000' | head -1)" | tr -d ' ')
+echo "INFO  app RSS after validation: $((rss_kb / 1024)) MB on $(uname -m)"
+
+echo
+echo "validate-deployment ($mode, $(uname -m)): $pass passed, $fail failed"
+[ "$fail" -eq 0 ] || { printf '  - %s\n' "${failures[@]}"; exit 1; }

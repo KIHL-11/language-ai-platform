@@ -1,0 +1,51 @@
+#cloud-config
+# OS preparation only (idempotent). The application, its systemd units and the
+# Caddy configuration are installed from a release artifact by
+# deploy/host/bin/lap-install-host (runbook), never baked into user data.
+# No secrets here: user data is readable by anyone who can describe the instance.
+package_update: true
+package_upgrade: true
+packages:
+  - caddy
+  - postgresql-client-16
+  - python3.12
+  - python3.12-venv
+  - jq
+  - unattended-upgrades
+snap:
+  commands:
+    - snap install aws-cli --classic
+users:
+  - name: lap
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/language-ai
+write_files:
+  - path: /etc/language-ai/instance.env
+    permissions: "0644"
+    content: |
+      LAP_ENV=${env}
+      LAP_REGION=${region}
+      LAP_APP_HOSTNAME=${app_hostname}
+      LAP_RELEASE_BUCKET=${release_bucket}
+runcmd:
+  - [bash, -c, "install -d -m 0755 -o root -g root /opt/language-ai /opt/language-ai/releases"]
+  - [bash, -c, "install -d -m 0750 -o lap -g lap /var/lib/language-ai"]
+  # Media volume: wait for the attachment, create a filesystem ONLY if the device
+  # has none (never reformat existing media), mount by UUID with nofail.
+  - - bash
+    - -c
+    - |
+      set -eu
+      dev=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${media_volume}
+      for i in $(seq 1 60); do [ -e "$dev" ] && break; sleep 5; done
+      [ -e "$dev" ] || { echo "media volume not attached" >&2; exit 1; }
+      if ! blkid "$dev" >/dev/null 2>&1; then mkfs.ext4 -L lapmedia "$dev"; fi
+      uuid=$(blkid -s UUID -o value "$dev")
+      install -d -m 0750 /srv/media
+      grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /srv/media ext4 defaults,nofail,noatime 0 2" >> /etc/fstab
+      mountpoint -q /srv/media || mount /srv/media
+      chown lap:lap /srv/media
+      chmod 0750 /srv/media
+  - [bash, -c, "fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab || true"]
+  - [systemctl, enable, --now, unattended-upgrades]
