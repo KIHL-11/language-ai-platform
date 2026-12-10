@@ -4,6 +4,10 @@ Documentation=file:///opt/language-ai/current/deploy/README.md
 After=network-online.target language-ai-secrets.service
 Wants=network-online.target
 Requires=language-ai-secrets.service
+# Crash-loop guard: at most 10 starts in 5 minutes, then systemd gives up and
+# the health-check timer / alarms surface it.
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=exec
@@ -22,8 +26,6 @@ ExecStart=/opt/language-ai/current/venv/bin/python -m uvicorn app:app \
     --no-server-header --timeout-graceful-shutdown 20
 Restart=always
 RestartSec=3
-StartLimitIntervalSec=300
-StartLimitBurst=10
 TimeoutStopSec=30
 MemoryMax=3G
 TasksMax=512

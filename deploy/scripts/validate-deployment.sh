@@ -44,7 +44,7 @@ rm -rf /opt/language-ai/releases/* /opt/language-ai/current /opt/language-ai/pre
 id lap >/dev/null 2>&1 || useradd --system --home-dir /var/lib/language-ai --shell /usr/sbin/nologin lap
 install -d -m 0755 /opt/language-ai /opt/language-ai/releases /etc/language-ai
 install -d -m 0750 -o lap -g lap /srv/media /var/lib/language-ai /var/lib/language-ai/cache /var/lib/language-ai/storage /var/lib/language-ai/media
-install -d -m 0750 -o root -g lap /run/language-ai
+install -d -m 0750 -o root -g lap /run/language-ai   # same owner/mode as the secrets unit's RuntimeDirectory
 tar -xzf "$tarball" -C /opt/language-ai/releases
 sha="$(tar -tzf "$tarball" | head -1 | cut -d/ -f1)"
 rel="/opt/language-ai/releases/$sha"
@@ -79,6 +79,7 @@ echo '{"runtime_database_url": "x", "auth_code_key": "y", "owner_database_url": 
 check "unknown secret names are refused" bash -c "! LAP_SECRETS_JSON='$work/secrets-bad.json' LAP_RUNTIME_DIR='$work' '$rel/deploy/host/bin/lap-fetch-secrets'"
 check "secrets materialised from the allowlist" env LAP_SECRETS_JSON="$work/secrets.json" "$rel/deploy/host/bin/lap-fetch-secrets"
 check "secrets.env is 0640 root:lap" bash -c "[ \"\$(stat -c '%a %U %G' /run/language-ai/secrets.env)\" = '640 root lap' ]"
+check "smtp-password is readable by the service user (CLOUD_EMAIL_SMTP_PASSWORD_FILE)" runuser -u lap -- test -r /run/language-ai/smtp-password
 check "smtp-password is 0400 lap:lap" bash -c "[ \"\$(stat -c '%a %U %G' /run/language-ai/smtp-password)\" = '400 lap lap' ]"
 
 # Validation-only app configuration: loopback origin, sandbox e-mail outbox.
@@ -171,7 +172,9 @@ check "session persists across a service restart" grep -q '"user_id"' <<<"$me2"
 
 # -------------------------------------------------------- recovery behaviour
 if [ "$mode" = systemd ]; then
-  pid=$(systemctl show -p MainPID --value language-ai); kill -9 "$pid"
+  pid=$(systemctl show -p MainPID --value language-ai)
+  # Never "kill -9 0" (that would kill this process group): only a real main PID.
+  if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ]; then kill -9 "$pid"; else bad "language-ai has no main PID before the crash test (service not running)"; fi
   sleep 6
   check "systemd restarted the app after kill -9" bash -c "[ \"\$(systemctl show -p MainPID --value language-ai)\" != '$pid' ] && [ \"\$(systemctl is-active language-ai)\" = active ]"
   check "healthy after crash recovery" wait_healthy

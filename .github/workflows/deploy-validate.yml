@@ -134,7 +134,11 @@ jobs:
         run: |
           tarball=$(ls "$RUNNER_TEMP"/dist/*.tar.gz)
           sudo rm -rf "$RELEASE_DIR"   # validate the artifact, not the build directory
-          sudo -E bash deploy/scripts/validate-deployment.sh "$tarball" systemd
+          # Own session and a hard time limit: nothing the validation does as root
+          # can take the runner process down with it, so the log always arrives.
+          sudo -E setsid --wait timeout --kill-after=30 1500 bash deploy/scripts/validate-deployment.sh "$tarball" systemd
       - name: Service and proxy logs (on failure)
         if: failure()
-        run: sudo journalctl -u language-ai -u language-ai-secrets -u caddy --no-pager -n 200 || true
+        run: |
+          sudo systemctl --no-pager status language-ai language-ai-secrets caddy || true
+          sudo journalctl -u language-ai -u language-ai-secrets -u caddy --no-pager -n 300 || true
