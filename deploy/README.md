@@ -64,7 +64,7 @@ The app's secrets are SSM SecureStrings under `/lap/<env>/app/`, decrypted with 
 
 ## ARM64 and x86_64
 
-- **Default:** Graviton (`t4g.medium`, 4 GiB; the measured peak RSS with all ML libraries imported is about 0.8 GB, before model weights).
+- **Default:** Graviton (`t4g.medium`, 4 GiB; with CPU-only torch, the peak RSS with all ML libraries imported, measured in CI, is 533 MB on aarch64 and 550 MB on x86_64, before model weights; the app process is about 115 MB after the full deployment validation).
 - **Lockfiles:** both architectures resolve to 85 pinned packages, CPU-only torch `2.15.0+cpu`, and no CUDA packages.
 - **CI:** `deploy-validate.yml` builds and validates on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (aarch64). On each it imports the ML stack, runs the full backend suite with the release venv, and deploys with real systemd units.
 - **Fallback:** if anything ARM-specific fails on the real staging host, set `cpu_architecture = "x86_64"` and `instance_type = "t3.medium"` in the tfvars and use the x86_64 lockfile. No other change is needed.

@@ -39,7 +39,7 @@ Egress: 443 (SSM/S3/apt/ACME/AI APIs), 80 (apt/ACME), 587 (SES SMTP), 5432 (sg-d
 |---|---|
 | 网络 | 每个环境一个 VPC，`10.20.0.0/16`。EC2 在公有子网；RDS 在两个私有子网（只有本地路由，不通公网）。不使用 NAT Gateway。默认安全组拒绝一切 |
 | 安全组 | `sg-app`：入站 443/80，出站 443/80/587，以及到 `sg-db` 的 5432。`sg-db`：入站只接受来自 `sg-app` 的 5432。**不开放 22** |
-| EC2 | `t4g.medium`（4 GiB；实测导入全部 ML 库后 RSS 约 0.8 GB，尚未加载模型）、Ubuntu 24.04、只允许 IMDSv2、EBS 优化、根卷 30 GiB（KMS）、2 GiB swap |
+| EC2 | `t4g.medium`（4 GiB；CI 实测：CPU 版 torch，导入全部 ML 库后的峰值 RSS 在 aarch64 上为 533 MB、在 x86_64 上为 550 MB，尚未加载模型；完成部署验证后应用进程约 115 MB）、Ubuntu 24.04、只允许 IMDSv2、EBS 优化、根卷 30 GiB（KMS）、2 GiB swap |
 | 媒体 | 独立 EBS gp3 20 GiB（KMS）挂载到 `/srv/media`（`CLOUD_MEDIA_ROOT`）。cloud-init **只在设备没有文件系统时**才格式化，按 UUID 挂载并带 `nofail` |
 | RDS | PostgreSQL 16、`db.t4g.micro`、单 AZ、gp3 20 GiB（自动扩容到 100）、KMS、`rds.force_ssl=1`、不可公网访问、主用户密码由 RDS 托管（Secrets Manager）、保留 **35 天**、开启日志导出（KMS 加密，保留 30 天） |
 | KMS | 每个环境一把 CMK，开启轮换。用于 RDS、EBS 和快照、SSM SecureString、release bucket、RDS 日志组 |
