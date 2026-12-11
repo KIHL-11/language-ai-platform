@@ -56,6 +56,9 @@ function Explanation({ value }: { value: DictionaryLookup['explanations']['monol
   </>
 }
 
+// Resize events arrive continuously while rotating or dragging; act once they stop.
+const RESIZE_SETTLE_MS = 150
+
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 function samePosition(a: DictionaryPopoverPosition, b: DictionaryPopoverPosition) {
@@ -98,6 +101,9 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
   // Scroll state shared by the tracking effect and the sheet reveal.
   const scrollingRef = useRef(false)
   const userScrolledRef = useRef(false)
+  // True while the viewport is being resized (rotation, keyboard, window drag): like scrolling,
+  // an out-of-view word only hides the popover until the geometry has settled.
+  const resizingRef = useRef(false)
   const [layoutVersion, bumpLayoutVersion] = useReducer((value: number) => value + 1, 0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const moreControllerRef = useRef<AbortController | null>(null)
@@ -179,7 +185,7 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
         anchorVisible = isAnchorVisible(anchor, visible)
       }
       opening = false
-      if (!anchorVisible && !scrollingRef.current) {
+      if (!anchorVisible && !scrollingRef.current && !resizingRef.current) {
         closeAndRestoreFocus()
         return
       }
@@ -192,7 +198,9 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
         visible,
       )
       setPosition((previous) => samePosition(previous, next) ? previous : next)
-      if (next.placement === 'sheet' && !scrollingRef.current && !userScrolledRef.current) bumpLayoutVersion()
+      if (next.placement === 'sheet' && !scrollingRef.current && !resizingRef.current && !userScrolledRef.current) {
+        bumpLayoutVersion()
+      }
     }
     const schedule = () => {
       if (frame !== null) return
@@ -200,9 +208,16 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
       else frame = window.requestAnimationFrame(update)
     }
     // A new viewport geometry (rotation, soft keyboard, window resize) re-enables the sheet reveal.
+    let resizeTimer: number | undefined
     const viewportChanged = () => {
       userScrolledRef.current = false
+      resizingRef.current = true
       schedule()
+      window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(() => {
+        resizingRef.current = false
+        update()
+      }, RESIZE_SETTLE_MS)
     }
     // User-initiated scrolling takes priority: after it, the sheet never scrolls the page on its own.
     const userScrolled = (event: Event) => {
@@ -238,6 +253,8 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
     mutationObserver.observe(document.body, { childList: true, subtree: true })
     return () => {
       if (frame !== null) window.cancelAnimationFrame?.(frame)
+      window.clearTimeout(resizeTimer)
+      resizingRef.current = false
       window.removeEventListener('resize', viewportChanged)
       visualViewport?.removeEventListener('resize', viewportChanged)
       document.removeEventListener('wheel', userScrolled, { capture: true })
@@ -263,8 +280,11 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
       setContextFallback(false)
       return
     }
-    if (scrollingRef.current || userScrolledRef.current) return
-    const result = revealAnchorAboveSheet(anchor, panel.getBoundingClientRect().top, currentVisibleViewport())
+    if (scrollingRef.current || resizingRef.current || userScrolledRef.current) return
+    // The word's sentence is its ClickableText container.
+    const result = revealAnchorAboveSheet(
+      anchor, panel.getBoundingClientRect().top, currentVisibleViewport(), anchor.parentElement,
+    )
     setContextFallback(result === 'fallback')
   }, [anchor, position, layoutVersion])
 

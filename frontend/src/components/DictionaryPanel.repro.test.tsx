@@ -162,7 +162,7 @@ describe('T1 repro: auto-follow programmatic scroll vs dictionary popover', () =
 })
 
 describe('R4: mobile sheet owns scrolling while open', () => {
-  it('pauses auto-follow while the sheet is open and catches up when it closes', async () => {
+  it('pauses auto-follow while the sheet is open and resumes on the next sentence after it closes', async () => {
     setLayoutViewport(390, 844, new FakeVisualViewport(390, 844))
     const scrollIntoView = vi.fn()
     Element.prototype.scrollIntoView = scrollIntoView
@@ -185,8 +185,15 @@ describe('R4: mobile sheet owns scrolling while open', () => {
     // Playback state is untouched by the pause.
     expect(fake.seek).toHaveBeenCalledTimes(seeksBefore)
 
+    // Closing does not add its own scroll jump; auto-follow resumes on the next sentence change.
     fireEvent.click(screen.getByRole('button', { name: 'Close dictionary' }))
+    expect(screen.queryByLabelText('Contextual dictionary')).not.toBeInTheDocument()
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    fake.time = 0.5
+    await act(async () => { vi.advanceTimersByTime(250) })
+    expect(screen.getByText(/CURRENT SENTENCE 01 \/ 03/)).toBeInTheDocument()
     expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(fake.seek).toHaveBeenCalledTimes(seeksBefore)
   })
 })
 

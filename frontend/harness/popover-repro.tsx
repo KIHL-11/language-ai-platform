@@ -16,6 +16,8 @@ import { libraryItem } from '../src/testFixtures/libraryItem'
 import type { LibraryItem } from '../src/types/library'
 
 const SENTENCE_COUNT = 30
+// ?longToken=1: sentence 2 carries an unbreakable token that overflows narrow layouts (T5 finding F4).
+const LONG_TOKEN = new URLSearchParams(location.search).has('longToken')
 const template = libraryItem.lesson.sentences[0]
 const item: LibraryItem = {
   ...libraryItem,
@@ -24,7 +26,9 @@ const item: LibraryItem = {
     sentences: Array.from({ length: SENTENCE_COUNT }, (_, index) => ({
       ...template,
       id: index + 1,
-      text: `Sentence ${index + 1} explains the word harbour in a longer line of context.`,
+      text: index === 1 && LONG_TOKEN
+        ? 'Sentence 2 explains the word harbour with Donaudampfschifffahrtsgesellschaftskapitänswitwenrentenversicherungsanstalt.'
+        : `Sentence ${index + 1} explains the word harbour in a longer line of context.`,
       translation: `句子 ${index + 1}。`,
       start: index * 2,
       end: index * 2 + 2,

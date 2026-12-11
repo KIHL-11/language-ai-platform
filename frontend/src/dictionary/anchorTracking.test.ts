@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { isAnchorVisible, observeScrollLifecycle, revealAnchorAboveSheet, SCROLL_SETTLE_FALLBACK_MS } from './anchorTracking'
+import {
+  isAnchorVisible,
+  observeScrollLifecycle,
+  revealAnchorAboveSheet,
+  SCROLL_SETTLE_FALLBACK_MS,
+  SCROLL_SETTLE_SAFETY_MS,
+} from './anchorTracking'
 
 const viewport = { top: 0, left: 0, width: 1000, height: 800 }
 
@@ -118,6 +124,27 @@ describe('revealAnchorAboveSheet (R4)', () => {
     expect(scrollTop()).toBe(156)
   })
 
+  it('reveals the whole sentence when it fits above the sheet', () => {
+    const { list, word, scrollTop } = setup(600)
+    const sentence = document.createElement('span')
+    list.appendChild(sentence)
+    sentence.appendChild(word)
+    vi.spyOn(sentence, 'getBoundingClientRect').mockImplementation(() => rect(570 - scrollTop(), 20, 84, 300))
+    expect(revealAnchorAboveSheet(word, 500, phone, sentence)).toBe('scrolled')
+    // sentence bottom 654 must end at 492: scroll by exactly 162 (word + sentence tail)
+    expect(scrollTop()).toBe(162)
+  })
+
+  it('falls back to word plus one line when the sentence is taller than the free area', () => {
+    const { list, word, scrollTop } = setup(600)
+    const sentence = document.createElement('span')
+    list.appendChild(sentence)
+    sentence.appendChild(word)
+    vi.spyOn(sentence, 'getBoundingClientRect').mockImplementation(() => rect(100 - scrollTop(), 20, 900, 300))
+    expect(revealAnchorAboveSheet(word, 500, phone, sentence)).toBe('scrolled')
+    expect(scrollTop()).toBe(156)
+  })
+
   it('reports a fallback when the area above the sheet cannot hold the word', () => {
     const { word, scrollTop } = setup(100)
     expect(revealAnchorAboveSheet(word, 40, { ...phone, height: 200 })).toBe('fallback')
@@ -128,5 +155,29 @@ describe('revealAnchorAboveSheet (R4)', () => {
     const { list, word } = setup(600)
     Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 650 }) // only 50px of scroll room
     expect(revealAnchorAboveSheet(word, 500, phone)).toBe('fallback')
+  })
+})
+
+describe('observeScrollLifecycle safety net', () => {
+  it('settles after the safety period when an engine never delivers scrollend', () => {
+    vi.useFakeTimers()
+    const onSettled = vi.fn()
+    const stop = observeScrollLifecycle({ ignore: () => false, onScroll: vi.fn(), onSettled })
+    document.dispatchEvent(new Event('scroll'))
+    vi.advanceTimersByTime(SCROLL_SETTLE_SAFETY_MS - 1)
+    expect(onSettled).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(onSettled).toHaveBeenCalledOnce()
+    stop()
+  })
+
+  it('treats a viewport scrollend dispatched to window like one dispatched to document', () => {
+    expect('onscrollend' in window).toBe(true)
+    const onSettled = vi.fn()
+    const stop = observeScrollLifecycle({ ignore: () => false, onScroll: vi.fn(), onSettled })
+    document.dispatchEvent(new Event('scroll'))
+    window.dispatchEvent(new Event('scrollend'))
+    expect(onSettled).toHaveBeenCalledOnce()
+    stop()
   })
 })

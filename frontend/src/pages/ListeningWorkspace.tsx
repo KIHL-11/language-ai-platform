@@ -222,8 +222,18 @@ export default function ListeningWorkspace({
     return () => { active = false }
   }, [item.id, learnerId])
 
+  const followPausedBySheet = useRef(false)
   useEffect(() => {
-    if (!autoFollow || !currentSentence || dictionarySheetOpen) return
+    if (dictionarySheetOpen) {
+      followPausedBySheet.current = true
+      return
+    }
+    if (followPausedBySheet.current) {
+      // Closing the sheet must not cause its own scroll jump: resume on the next sentence change.
+      followPausedBySheet.current = false
+      return
+    }
+    if (!autoFollow || !currentSentence) return
     transcriptRows.current.get(currentSentence.id)?.scrollIntoView?.({
       block: 'nearest',
       behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',

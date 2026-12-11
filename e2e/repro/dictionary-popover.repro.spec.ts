@@ -26,8 +26,8 @@ async function viewport(page: Page) {
   }))
 }
 
-async function open(page: Page) {
-  await page.goto(HARNESS)
+async function open(page: Page, query = '') {
+  await page.goto(HARNESS + query)
   await expect(page.getByRole('button', { name: 'Play' })).toBeEnabled()
 }
 
@@ -274,13 +274,18 @@ test.describe('R4: mobile bottom sheet keeps the tapped word visible', () => {
     // ... and does not cover the tapped word.
     expect(intersects(panelBox, anchorBox), 'sheet covers the tapped word').toBe(false)
     expect(anchorBox.y).toBeGreaterThanOrEqual(0)
+    // Where space permits, the whole sentence is visible above the sheet too.
+    const sentenceBox = await box(anchor.locator('xpath=..'))
+    expect(sentenceBox.y).toBeGreaterThanOrEqual(0)
+    expect(sentenceBox.y + sentenceBox.height).toBeLessThanOrEqual(panelBox.y)
     await expect(panel).not.toHaveAttribute('data-context-fallback', 'true')
   })
 
   test('an already visible word does not scroll anything', async ({ page }) => {
     await open(page)
     const anchor = rowWord(page, 4)
-    await placeAnchorAt(page, anchor, 230)
+    // The sheet takes at most 60% of the visible height, so a word in the upper quarter is free.
+    await placeAnchorAt(page, anchor, Math.round((await viewport(page)).visualHeight * 0.25))
     const before = await scrollPositions(page)
     await anchor.tap()
     const panel = dialog(page)
@@ -307,8 +312,13 @@ test.describe('R4: mobile bottom sheet keeps the tapped word visible', () => {
     expect(await scrollPositions(page)).toEqual(before)
     expect(await aboveSheet(anchor, panel)).toBe(true)
 
+    // Closing adds no scroll jump; auto-follow resumes on the next sentence change.
     await panel.getByRole('button', { name: 'Close dictionary' }).tap()
     await expect(panel).toHaveCount(0)
+    await page.waitForTimeout(600)
+    expect(await scrollPositions(page), 'no scroll jump on close').toEqual(before)
+    await page.evaluate(() => window.__repro.setTime(window.__repro.sentenceStart(13)))
+    await expect(page.getByText(/CURRENT SENTENCE 14 \//)).toBeAttached()
     await expect.poll(async () => (await scrollPositions(page)).list).not.toBe(before.list)
   })
 
@@ -368,5 +378,34 @@ test.describe('R4: mobile bottom sheet keeps the tapped word visible', () => {
     expect(panelBox.y).toBeGreaterThanOrEqual(0)
     expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(vp.width)
     expect(intersects(panelBox, await box(anchor)), 'popover covers the word after rotation').toBe(false)
+  })
+
+  test('an overflowing long token (layout viewport wider than the screen) keeps the sheet on screen', async ({ page }) => {
+    // T5 finding F4: a long unbreakable token widens the layout viewport beyond the visual viewport.
+    await open(page, '?longToken=1')
+    const anchor = rowWord(page, 1)
+    await placeAnchorAt(page, anchor, Math.round((await viewport(page)).visualHeight * 0.6))
+    await anchor.tap()
+    const panel = dialog(page)
+    await expect(panel).toHaveAttribute('data-placement', 'sheet')
+    await expect(panel.getByRole('heading', { name: 'sentence' })).toBeVisible()
+    await page.waitForTimeout(300)
+    const geometry = await panel.evaluate((element) => {
+      const visual = window.visualViewport!
+      const rect = element.getBoundingClientRect()
+      return {
+        layout: { width: window.innerWidth, height: window.innerHeight },
+        visual: { top: visual.offsetTop, left: visual.offsetLeft, width: visual.width, height: visual.height },
+        panel: { top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom },
+      }
+    })
+    test.info().annotations.push({ type: 'geometry', description: JSON.stringify(geometry) })
+    await page.screenshot({ path: test.info().outputPath('long-token.png') })
+    const { visual, panel: box2 } = geometry
+    expect(box2.top).toBeGreaterThanOrEqual(visual.top)
+    expect(box2.bottom).toBeLessThanOrEqual(visual.top + visual.height + 0.5)
+    expect(box2.left).toBeGreaterThanOrEqual(visual.left)
+    expect(box2.right).toBeLessThanOrEqual(visual.left + visual.width + 0.5)
+    expect(intersects(await box(panel), await box(anchor)), 'sheet covers the tapped word').toBe(false)
   })
 })
