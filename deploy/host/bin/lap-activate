@@ -4,9 +4,11 @@
 # 1. verify the release manifest (architecture, Python, file hashes);
 # 2. runtime preflight with the NEW release's code (refuses a schema the new code
 #    does not approve - migrations are never run by a deploy, see lap-migrate);
-# 3. atomically switch /opt/language-ai/current, restart the service;
-# 4. health check (lap-healthcheck --full) for up to LAP_HEALTH_TIMEOUT seconds;
-# 5. on failure: switch back to the previous release, restart, re-check, exit 1.
+# 3. the media volume is the expected one (lap-check-media): never switch or
+#    restart onto a missing or wrong volume;
+# 4. atomically switch /opt/language-ai/current, restart the service;
+# 5. health check (lap-healthcheck --full) for up to LAP_HEALTH_TIMEOUT seconds;
+# 6. on failure: switch back to the previous release, restart, re-check, exit 1.
 set -euo pipefail
 new="$(readlink -f "${1:?usage: lap-activate <release-dir>}")"
 root="${LAP_ROOT:-/opt/language-ai}"
@@ -32,6 +34,9 @@ if [ -n "${CLOUD_STORAGE_DATABASE_URL:-}" ]; then
      "$new/venv/bin/python" scripts/cloud_db.py preflight --minimum "${CLOUD_STORAGE_MINIMUM_VERSION:-0014}" >/dev/null) \
     || { log "runtime preflight refused by the new release; not activating"; exit 1; }
 fi
+
+"${LAP_MEDIA_CHECK:-$new/deploy/host/bin/lap-check-media}" \
+  || { log "media volume check failed; not activating"; exit 1; }
 
 previous="$(readlink -f "$current" 2>/dev/null || true)"
 switch_to() { ln -sfn "$1" "$current.next" && mv -T "$current.next" "$current"; }

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fail-closed media volume check (DEP-03). Exit 0 only if /srv/media is the
+# expected volume, mounted read-write:
+#   1. /etc/language-ai/media.env exists (written by lap-prepare-media);
+#   2. /srv/media is a mount point, on a different device than /;
+#   3. its source is the recorded device (LAP_MEDIA_DEVICE);
+#   4. ext4, label lapmedia, filesystem UUID == LAP_MEDIA_FS_UUID;
+#   5. mounted read-write;
+#   6. the .lap-media marker names this environment (LAP_ENV in instance.env).
+# Used by language-ai.service (ExecStartPre), lap-activate (before switching)
+# and lap-healthcheck. Needs root (blkid probes the device).
+set -uo pipefail
+mnt="${LAP_MEDIA_ROOT:-/srv/media}"
+conf="${LAP_MEDIA_ENV_FILE:-/etc/language-ai/media.env}"
+instance="${LAP_INSTANCE_ENV_FILE:-/etc/language-ai/instance.env}"
+fail() { echo "lap-check-media: FAIL: $*" >&2; exit 1; }
+
+[ -r "$conf" ] || fail "$conf missing: media volume was never prepared on this host"
+want_dev="$(sed -n 's/^LAP_MEDIA_DEVICE=//p' "$conf")"
+want_uuid="$(sed -n 's/^LAP_MEDIA_FS_UUID=//p' "$conf")"
+[ -n "$want_dev" ] && [ -n "$want_uuid" ] || fail "$conf is incomplete"
+# The environment comes from instance.env (cloud-init), never from the caller.
+want_env="$(sed -n 's/^LAP_ENV=//p' "$instance" 2>/dev/null)"
+[ -n "$want_env" ] || fail "LAP_ENV unknown ($instance missing or incomplete)"
+
+mountpoint -q "$mnt" || fail "$mnt is not mounted (refusing to use the root disk)"
+[ "$(stat -c %d "$mnt")" != "$(stat -c %d /)" ] || fail "$mnt is on the root filesystem"
+src="$(findmnt -no SOURCE --mountpoint "$mnt" | tail -1)"
+[ -b "$want_dev" ] || fail "expected media device $want_dev is not present"
+[ "$(readlink -f "$src")" = "$(readlink -f "$want_dev")" ] || fail "$mnt is mounted from $src, expected $want_dev"
+[ "$(findmnt -no FSTYPE --mountpoint "$mnt" | tail -1)" = ext4 ] || fail "$mnt is not ext4"
+uuid="$(blkid -p -s UUID -o value "$(readlink -f "$src")" 2>/dev/null)"
+[ "$uuid" = "$want_uuid" ] || fail "$mnt filesystem UUID ${uuid:-?} is not the recorded $want_uuid (wrong volume)"
+[ "$(blkid -p -s LABEL -o value "$(readlink -f "$src")" 2>/dev/null)" = lapmedia ] || fail "$mnt is not labelled lapmedia"
+findmnt -no OPTIONS --mountpoint "$mnt" | tail -1 | tr ',' '\n' | grep -qx rw || fail "$mnt is not mounted read-write"
+[ "$(sed -n 's/^env=//p' "$mnt/.lap-media" 2>/dev/null)" = "$want_env" ] || fail "$mnt marker does not name environment $want_env"
+echo "media ok: $mnt = $want_uuid ($want_env)"

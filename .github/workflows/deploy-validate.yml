@@ -6,7 +6,8 @@ name: Deployment validation (isolated, no AWS)
 #  - per architecture (x86_64 and ARM64): reproducible release build, the heavy
 #    ML stack imports, the full backend suite with the release venv, and the
 #    complete systemd + Caddy + PostgreSQL deployment on a throwaway VM
-#    (deploy/scripts/validate-deployment.sh systemd).
+#    (deploy/scripts/validate-deployment.sh systemd), including the media volume
+#    fail-closed checks on real ext4 loop devices (deploy/scripts/test-media-volume.sh).
 on:
   pull_request:
     branches: [main]
@@ -127,6 +128,8 @@ jobs:
         run: |
           "$RELEASE_DIR/venv/bin/python" -m pytest -q -rs -p no:cacheprovider backend/tests --junitxml "$RUNNER_TEMP/junit.xml"
           python3 .github/scripts/audit_skips.py "$RUNNER_TEMP/junit.xml"
+      - name: Media volume provisioning and identity checks (DEP-03, loop devices)
+        run: sudo setsid --wait timeout --kill-after=30 300 bash deploy/scripts/test-media-volume.sh
       - name: Deploy and validate with real systemd units (throwaway VM)
         env:
           VALIDATE_PG_SUPERUSER_URL: postgresql://validate_su:validate_su@127.0.0.1:5432/validate_su

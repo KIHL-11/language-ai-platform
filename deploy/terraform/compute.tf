@@ -29,6 +29,9 @@ resource "aws_instance" "app" {
     app_hostname   = var.app_hostname
     media_volume   = replace(aws_ebs_volume.media.id, "-", "")
     release_bucket = aws_s3_bucket.releases.bucket
+    # Same script as deploy/host/bin/lap-prepare-media (tested by
+    # deploy/scripts/test-media-volume.sh); inserted verbatim, not templated.
+    prepare_media = file("${path.module}/../host/bin/lap-prepare-media")
   })
   user_data_replace_on_change = false
 

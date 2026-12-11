@@ -4,6 +4,11 @@ Documentation=file:///opt/language-ai/current/deploy/README.md
 After=network-online.target language-ai-secrets.service
 Wants=network-online.target
 Requires=language-ai-secrets.service
+# Media volume (DEP-03): never start without the /srv/media mount unit (fstab,
+# written by lap-prepare-media). The mount itself is nofail so the instance
+# still boots for diagnosis, but this unit then fails instead of writing media
+# to the root disk. ExecStartPre below also verifies the volume's identity.
+RequiresMountsFor=/srv/media
 # Crash-loop guard: at most 10 starts in 5 minutes, then systemd gives up and
 # the health-check timer / alarms surface it.
 StartLimitIntervalSec=300
@@ -20,6 +25,8 @@ EnvironmentFile=/run/language-ai/secrets.env
 # Single process (Owner decision): the in-process SMTP rate limit is then the
 # global limit. uvicorn listens on loopback only and trusts X-Forwarded-Proto
 # only from the local Caddy (127.0.0.1); the session boundary requires https.
+# "+": runs as root without the sandbox (blkid must probe the device).
+ExecStartPre=+/opt/language-ai/current/deploy/host/bin/lap-check-media
 ExecStart=/opt/language-ai/current/venv/bin/python -m uvicorn app:app \
     --host 127.0.0.1 --port 8000 --workers 1 \
     --proxy-headers --forwarded-allow-ips 127.0.0.1 \

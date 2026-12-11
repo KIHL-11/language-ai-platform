@@ -5,7 +5,8 @@
 #   3. the session boundary accepts the proxied https request (no session_transport_invalid)
 #   4. a direct loopback request that bypasses Caddy is refused by the boundary
 #      (proves https cannot be asserted without the proxy)
-#   5. (--full) runtime-role database preflight at CLOUD_STORAGE_MINIMUM_VERSION
+#   5. the media volume is mounted and is the expected one (lap-check-media)
+#   6. (--full) runtime-role database preflight at CLOUD_STORAGE_MINIMUM_VERSION
 # --watchdog: count consecutive failures in $LAP_RUNTIME_DIR and restart the
 # service after 3 (in addition to systemd's Restart=always for crashes).
 set -uo pipefail
@@ -30,6 +31,9 @@ case "$proxied" in 401|200) ;; *) problems+=("unexpected status $proxied for an 
 # app port is never exposed. Without that header the boundary must refuse:
 direct_plain=$(curl -sS --max-time 10 -H "Host: $host" "http://127.0.0.1:8000/api/account/me" 2>/dev/null)
 grep -q session_transport_invalid <<<"$direct_plain" || problems+=("direct plain-http request was not refused by the session boundary")
+
+media_check="${LAP_MEDIA_CHECK:-$(dirname "$(readlink -f "$0")")/lap-check-media}"
+"$media_check" >/dev/null 2>&1 || problems+=("media volume missing or not the expected volume (lap-check-media)")
 
 if [ "${1:-}" = "--full" ]; then
   if ! out=$(cd "${LAP_CURRENT:-/opt/language-ai/current}/backend" && \

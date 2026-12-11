@@ -28,24 +28,18 @@ write_files:
       LAP_REGION=${region}
       LAP_APP_HOSTNAME=${app_hostname}
       LAP_RELEASE_BUCKET=${release_bucket}
+  - path: /usr/local/sbin/lap-prepare-media
+    permissions: "0755"
+    content: |
+      ${indent(6, prepare_media)}
 runcmd:
   - [bash, -c, "install -d -m 0755 -o root -g root /opt/language-ai /opt/language-ai/releases"]
   - [bash, -c, "install -d -m 0750 -o lap -g lap /var/lib/language-ai"]
-  # Media volume: wait for the attachment, create a filesystem ONLY if the device
-  # has none (never reformat existing media), mount by UUID with nofail.
-  - - bash
-    - -c
-    - |
-      set -eu
-      dev=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${media_volume}
-      for i in $(seq 1 60); do [ -e "$dev" ] && break; sleep 5; done
-      [ -e "$dev" ] || { echo "media volume not attached" >&2; exit 1; }
-      if ! blkid "$dev" >/dev/null 2>&1; then mkfs.ext4 -L lapmedia "$dev"; fi
-      uuid=$(blkid -s UUID -o value "$dev")
-      install -d -m 0750 /srv/media
-      grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /srv/media ext4 defaults,nofail,noatime 0 2" >> /etc/fstab
-      mountpoint -q /srv/media || mount /srv/media
-      chown lap:lap /srv/media
-      chmod 0750 /srv/media
+  # Media volume (DEP-03): lap-prepare-media (deploy/host/bin) formats ONLY a
+  # device without any signature on a host that never had media, refuses a
+  # wrong or foreign volume, records its identity for lap-check-media and mounts
+  # it by UUID. A failure here leaves /srv/media unmounted and root:root 0000;
+  # language-ai.service then refuses to start.
+  - [/usr/local/sbin/lap-prepare-media, "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${media_volume}", "${env}"]
   - [bash, -c, "fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab || true"]
   - [systemctl, enable, --now, unattended-upgrades]
