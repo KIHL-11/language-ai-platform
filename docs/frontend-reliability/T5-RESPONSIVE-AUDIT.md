@@ -9,10 +9,10 @@ do not widen the T3/T4 scope (#110).
 | Audit spec | `e2e/matrix/responsive-audit.spec.ts` (runs on all 5 matrix projects; report-only) |
 | Evidence | `docs/frontend-reliability/evidence/t5/` (screenshots, raw JSONL, summary) |
 | Local engine | Chromium 1243 headless (`chromium-desktop` resized to 320/360/375/390/414/768/1024/1280/1440 × 800, `mobile-chromium` = Pixel 7 412×839) |
-| Other engines | Firefox, WebKit, mobile-webkit: from the PR's `Frontend browser matrix` CI run (`[t5-audit]` lines in each job log) |
+| Other engines | Firefox, WebKit, mobile-webkit + CI Chromium: CI run 48853532833 (see Engines) |
 | Data | Disposable personal-mode app, `AI_MODE=mock`, synthetic lessons only (see below) |
 
-Status labels: IMPLEMENTED (audit spec) · TESTED (local Chromium + Pixel 7) · not REVIEWED ·
+Status labels: IMPLEMENTED (audit spec) · TESTED (local Chromium + Pixel 7; CI all 5 projects) · not REVIEWED ·
 not MERGED · not REAL-MAC VERIFIED.
 
 ## Method
@@ -135,13 +135,24 @@ popover is the only fixed element; there is no sticky chrome.
 
 ## Engines
 
-| Project | Source | Result |
-|---|---|---|
-| chromium-desktop | local + CI | findings above |
-| mobile-chromium (Pixel 7) | local + CI | F1 (with targets), F2, F3, F4 |
-| firefox-desktop | CI only | see PR CI log, `[t5-audit]` lines |
-| webkit-desktop | CI only | see PR CI log |
-| mobile-webkit (iPhone 15) | CI only | see PR CI log; T2 already saw F1 (407 > 393) |
+CI run [48853532833](https://github.com/KIHL-11/language-ai-platform/actions/runs/48853532833)
+on 2719832 (ubuntu-24.04; Linux fonts, so pixel values differ from the local run). Raw data:
+`evidence/t5/ci-run-48853532833-audit.jsonl`, summary `…-summary.txt`. Document overflow in px:
+
+| Project | F1 Speaking | F2 Shadowing (long) | F3 Listening (long) | F4 popover vs visualViewport | F5 Today @320 |
+|---|---|---|---|---|---|
+| chromium-desktop | 320–414: 225 → 131 | 320–414: 229 → 135 | 320–414: 110 → 16 | inside | 2 |
+| firefox-desktop | 320–390: 81 → 11 | 320–414: 186 → 92 | 320–414: 177 → 83 | inside | 23 |
+| webkit-desktop | 320–414: 307 → 213 | 320–414: 311 → 217 | 320–414: 177 → 83 | inside | 23 |
+| mobile-chromium (Pixel 7, 412) | 133 | 137 | 19 | **below screen** (bottom 864 > 839) | – |
+| mobile-webkit (iPhone 15, 393) | 234 | 238 | 104 | inside (bottom 647) | – |
+
+- F1, F2, F3 reproduce on **all five projects**; nothing overflows at ≥ 768 on any engine.
+- F4 reproduces only on mobile-chromium: Chromium enlarges the layout viewport to fit the
+  overflowing page, Playwright WebKit does not. Real iOS Safari behaviour needs a device (T6).
+- The T5 audit tests passed on all 5 projects (report-only). The `mobile-webkit` job is red
+  only because of the existing `app-shell.spec.ts` overflow smoke from #109, which fails on
+  Speaking — that is F1, not a regression from this PR.
 
 Playwright WebKit is not Safari. Nothing here is REAL-MAC VERIFIED.
 
