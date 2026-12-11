@@ -70,6 +70,7 @@ declare global {
       setTime(seconds: number): void
       sentenceStart(index: number): number
       scrollEvents: { target: string; time: number }[]
+      geometryLog: Record<string, unknown>[]
     }
   }
 }
@@ -78,16 +79,29 @@ declare global {
 cloudAuth.usePersonal()
 
 const scrollEvents: { target: string; time: number }[] = []
+// Diagnostics printed by the spec when a test fails (CI artifacts are not always reachable).
+const geometryLog: Record<string, unknown>[] = []
 document.addEventListener('scroll', (event) => {
   const target = event.target
   const name = target instanceof Element ? target.tagName.toLowerCase() : 'document'
   scrollEvents.push({ target: name, time: performance.now() })
+  const visual = window.visualViewport
+  geometryLog.push({
+    event: `scroll:${name}`,
+    time: Math.round(performance.now()),
+    scrollY: Math.round(window.scrollY),
+    innerHeight: window.innerHeight,
+    visualTop: visual?.offsetTop ?? null,
+    visualHeight: visual?.height ?? null,
+    popover: Boolean(document.querySelector('[aria-label="Contextual dictionary"]')),
+  })
 }, true)
 
 window.__repro = {
   setTime: (seconds) => { controller.time = seconds },
   sentenceStart: (index) => index * 2 + 0.5,
   scrollEvents,
+  geometryLog,
 }
 
 createRoot(document.getElementById('root')!).render(

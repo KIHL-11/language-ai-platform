@@ -3,7 +3,7 @@
 // They must not be weakened to pass; the T3/T4 fix branch is expected to turn them green.
 import { describe, expect, it } from 'vitest'
 
-import { calculateDictionaryPopoverPosition } from './popoverPosition'
+import { calculateDictionaryPopoverPosition, currentVisibleViewport } from './popoverPosition'
 
 interface Rect { top: number; bottom: number; left: number; right: number }
 
@@ -59,5 +59,23 @@ describe('T1 repro: dictionary popover layout clamp', () => {
       }
     }
     expect(covered).toEqual([])
+  })
+})
+
+describe('currentVisibleViewport', () => {
+  it('clamps visual-viewport offsets into the layout viewport', () => {
+    const original = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: { offsetTop: 987, offsetLeft: -5, width: window.innerWidth, height: window.innerHeight - 100 },
+    })
+    try {
+      expect(currentVisibleViewport()).toEqual({
+        top: 100, left: 0, width: window.innerWidth, height: window.innerHeight - 100,
+      })
+    } finally {
+      if (original) Object.defineProperty(window, 'visualViewport', original)
+      else delete (window as unknown as Record<string, unknown>).visualViewport
+    }
   })
 })

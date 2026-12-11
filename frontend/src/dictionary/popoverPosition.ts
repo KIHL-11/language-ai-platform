@@ -99,5 +99,14 @@ export function calculateDictionaryPopoverPosition(
 export function currentVisibleViewport(): VisibleViewport {
   const visual = window.visualViewport
   if (!visual) return { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight }
-  return { top: visual.offsetTop, left: visual.offsetLeft, width: visual.width, height: visual.height }
+  // The visual viewport always lies inside the layout viewport. Some engines (seen in mobile
+  // WebKit after programmatic page scrolls) transiently report offsets outside that range;
+  // clamp them so a visible word is never judged off-screen.
+  const clamp = (value: number, max: number) => Math.min(Math.max(0, value), Math.max(0, max))
+  return {
+    top: clamp(visual.offsetTop, window.innerHeight - visual.height),
+    left: clamp(visual.offsetLeft, window.innerWidth - visual.width),
+    width: visual.width,
+    height: visual.height,
+  }
 }

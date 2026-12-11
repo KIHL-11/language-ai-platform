@@ -6,6 +6,13 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 
 const HARNESS = '/harness/popover-repro.html'
 
+// On failure, print the harness geometry log so CI logs explain engine-specific behaviour.
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return
+  const log = await page.evaluate(() => window.__repro?.geometryLog ?? []).catch(() => [])
+  console.log(`[geometry ${testInfo.project.name}] ${testInfo.title}: ${JSON.stringify(log.slice(-15))}`)
+})
+
 interface Box { x: number; y: number; width: number; height: number }
 
 function intersects(a: Box, b: Box) {
