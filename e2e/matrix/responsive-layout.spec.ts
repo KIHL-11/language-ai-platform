@@ -74,6 +74,19 @@ async function expectLongTokensVisible(page: Page, label: string) {
   }
 }
 
+// overflow-wrap: anywhere must only break the long tokens, never squeeze short labels such as
+// "Save" / "Saved" into one letter per line next to a long text.
+async function expectSingleLine(locator: ReturnType<Page['locator']>, label: string) {
+  const lines = await locator.evaluateAll((els) => els.map((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const tops = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top)))
+    return { text: el.textContent, lines: tops.size }
+  }))
+  expect(lines.length, `${label}: Save/Saved controls rendered`).toBeGreaterThan(0)
+  for (const l of lines) expect.soft(l.lines, `${label}: "${l.text}" stays on one line`).toBe(1)
+}
+
 async function open(page: Page, s: Step) {
   await page.goto('/')
   await expect(nav(page)).toBeVisible()
@@ -126,7 +139,10 @@ test('F2 Shadowing workspace fits with plain text and long tokens', async ({ pag
 
 test('F3 Listening workspace fits with plain text and long tokens', async ({ page, isMobile }) => {
   await sweep(page, isMobile, step('Listening (workspace, plain)'))
-  await sweep(page, isMobile, step('Listening (workspace, long tokens)'), (label) => expectLongTokensVisible(page, label))
+  await sweep(page, isMobile, step('Listening (workspace, long tokens)'), async (label) => {
+    await expectLongTokensVisible(page, label)
+    await expectSingleLine(page.getByRole('region', { name: 'Words & Chunks' }).getByText(/^Saved?$/), label)
+  })
 })
 
 test('F5 Today language filter fits at 320px', async ({ page, isMobile }) => {

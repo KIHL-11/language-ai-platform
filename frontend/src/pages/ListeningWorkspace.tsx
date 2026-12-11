@@ -414,13 +414,13 @@ export default function ListeningWorkspace({
             {dictationResult && <div aria-live="polite" className="mt-4"><p className="font-semibold">Accuracy {dictationResult.accuracy}%</p><div aria-label="Target word comparison" className="mt-2 flex flex-wrap gap-1">{dictationResult.targetWords.map((word, index) => <span key={`${word.value}-${index}`} className={word.status === 'correct' ? 'bg-[#e2eee9] px-1' : 'bg-[#fbe7e5] px-1 line-through'}>{word.value}</span>)}</div></div>}
           </form>}
 
-          <section aria-labelledby="sentence-study-title" className="mt-5 wrap-anywhere border-y border-[#ccd6d1] bg-white p-5">
+          <section aria-labelledby="sentence-study-title" className="mt-5 border-y border-[#ccd6d1] bg-white p-5">
             <h2 id="sentence-study-title" className="text-lg font-semibold">Words & Chunks</h2>
             {candidateError && <p role="alert" className="mt-3 text-sm text-[#8f1d14]">{candidateError}</p>}
             {!candidateError && sentenceCandidates.length === 0 && <p className="mt-3 text-sm text-[#66726e]">No recommended or review candidates for this sentence.</p>}
             {(['word', 'chunk'] as const).map((kind) => {
               const values = sentenceCandidates.filter((candidate) => candidate.kind === kind)
-              return values.length > 0 && <div key={kind} className="mt-4"><h3 className="text-sm font-semibold">{kind === 'word' ? 'Words' : 'Chunks'}</h3><ul className="mt-2 space-y-2">{values.map((candidate) => <li key={candidate.candidate_id} className="flex items-center justify-between gap-3 border-t border-[#dfe7e3] pt-2"><span className="min-w-0"><strong>{candidate.text}</strong> · {candidate.meaning || 'Meaning unavailable'} <small>({candidate.quality})</small></span>{candidate.already_saved ? <span className="text-sm text-[#176b5b]">Saved</span> : <button type="button" disabled={savingCandidate === candidate.candidate_id} onClick={() => void saveCandidate(candidate)} className="h-8 border border-[#176b5b] px-3">Save</button>}</li>)}</ul></div>
+              return values.length > 0 && <div key={kind} className="mt-4"><h3 className="text-sm font-semibold">{kind === 'word' ? 'Words' : 'Chunks'}</h3><ul className="mt-2 space-y-2">{values.map((candidate) => <li key={candidate.candidate_id} className="flex items-center justify-between gap-3 border-t border-[#dfe7e3] pt-2"><span className="min-w-0 wrap-anywhere"><strong>{candidate.text}</strong> · {candidate.meaning || 'Meaning unavailable'} <small>({candidate.quality})</small></span>{candidate.already_saved ? <span className="shrink-0 text-sm text-[#176b5b]">Saved</span> : <button type="button" disabled={savingCandidate === candidate.candidate_id} onClick={() => void saveCandidate(candidate)} className="h-8 shrink-0 border border-[#176b5b] px-3">Save</button>}</li>)}</ul></div>
             })}
           </section>
         </section>
