@@ -127,12 +127,22 @@ function scrollElementBy(element: Element, delta: number): number {
   return element.scrollTop - before
 }
 
-/** Scroll the anchor's scroll containers (innermost first, then the page) by `delta` px. */
-function scrollAncestorsBy(anchor: Element, delta: number) {
+/**
+ * Scroll the anchor's scroll containers (innermost first, then the page) by `delta` px.
+ * A container only scrolls as far as keeps the band [anchor.top - above, anchor.bottom + below]
+ * inside its own visible box; the rest is passed on to the next container out.
+ */
+function scrollAncestorsBy(anchor: Element, delta: number, above: number, below: number) {
   let remaining = delta
   for (let element = anchor.parentElement; element && Math.abs(remaining) >= 1; element = element.parentElement) {
     if (element === document.body || element === document.documentElement) break
-    if (canScrollY(element)) remaining -= scrollElementBy(element, remaining)
+    if (!canScrollY(element)) continue
+    const box = element.getBoundingClientRect()
+    const word = anchor.getBoundingClientRect()
+    const step = remaining > 0
+      ? Math.min(remaining, Math.max(0, word.top - above - box.top))
+      : Math.max(remaining, Math.min(0, word.bottom + below - box.bottom))
+    remaining -= scrollElementBy(element, step)
   }
   const page = document.scrollingElement
   if (page && Math.abs(remaining) >= 1) remaining -= scrollElementBy(page, remaining)
@@ -174,7 +184,8 @@ export function revealAnchorAboveSheet(
   const delta = initial.bottom + below > limitBottom
     ? initial.bottom + below - limitBottom
     : initial.top - above - limitTop
-  scrollAncestorsBy(anchor, delta)
+  scrollAncestorsBy(anchor, delta, above, below)
   const after = anchor.getBoundingClientRect()
-  return after.top >= limitTop - 0.5 && after.bottom <= limitBottom + 0.5 ? 'scrolled' : 'fallback'
+  const onScreen = after.top >= limitTop - 0.5 && after.bottom <= limitBottom + 0.5
+  return onScreen && isAnchorVisible(anchor, visible) ? 'scrolled' : 'fallback'
 }

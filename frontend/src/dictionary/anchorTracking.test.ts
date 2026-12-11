@@ -107,7 +107,8 @@ describe('revealAnchorAboveSheet (R4)', () => {
     Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value } })
     list.scrollTo = ((options: ScrollToOptions) => { scrollTop = options.top ?? scrollTop }) as typeof list.scrollTo
     vi.spyOn(word, 'getBoundingClientRect').mockImplementation(() => rect(wordTop - scrollTop))
-    return { list, word, scrollTop: () => scrollTop }
+    const listRect = vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 844, 390))
+    return { list, word, listRect, scrollTop: () => scrollTop }
   }
   const phone = { top: 0, left: 0, width: 390, height: 844 }
 
@@ -143,6 +144,36 @@ describe('revealAnchorAboveSheet (R4)', () => {
     vi.spyOn(sentence, 'getBoundingClientRect').mockImplementation(() => rect(100 - scrollTop(), 20, 900, 300))
     expect(revealAnchorAboveSheet(word, 500, phone, sentence)).toBe('scrolled')
     expect(scrollTop()).toBe(156)
+  })
+
+  it('never scrolls the word above its own container; the page takes the rest', () => {
+    // Container visible from y=228 (seen in mobile WebKit); the word must stay inside it.
+    const { word, listRect, scrollTop } = setup(300)
+    listRect.mockReturnValue(rect(228, 0, 498, 390))
+    let pageTop = 0
+    const page = document.documentElement
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page })
+    Object.defineProperty(page, 'scrollHeight', { configurable: true, value: 3000 })
+    Object.defineProperty(page, 'clientHeight', { configurable: true, value: 844 })
+    Object.defineProperty(page, 'scrollTop', { configurable: true, get: () => pageTop, set: (value: number) => { pageTop = value } })
+    page.scrollTo = ((options: ScrollToOptions) => { pageTop = options.top ?? pageTop }) as typeof page.scrollTo
+    const wordRect = vi.mocked(word.getBoundingClientRect)
+    wordRect.mockImplementation(() => rect(300 - scrollTop() - pageTop))
+    listRect.mockImplementation(() => rect(228 - pageTop, 0, 498, 390))
+    try {
+      // Sheet at 260: the word (300..324) must move up 96, but the list may only move it 48
+      // before it would leave the list's top edge; the page scrolls the other 48.
+      expect(revealAnchorAboveSheet(word, 260, phone)).toBe('scrolled')
+      expect(scrollTop()).toBe(48)
+      expect(pageTop).toBe(48)
+      expect(300 - scrollTop() - pageTop + 24 + 24).toBeLessThanOrEqual(252)
+      expect(300 - scrollTop() - pageTop - 24).toBeGreaterThanOrEqual(228 - pageTop)
+    } finally {
+      delete (page as unknown as Record<string, unknown>).scrollTop
+      delete (page as unknown as Record<string, unknown>).scrollHeight
+      delete (page as unknown as Record<string, unknown>).clientHeight
+      delete (document as unknown as Record<string, unknown>).scrollingElement
+    }
   })
 
   it('reports a fallback when the area above the sheet cannot hold the word', () => {
