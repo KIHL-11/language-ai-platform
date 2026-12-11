@@ -6,7 +6,7 @@ Playwright WebKit 不是 Safari：CI 的 webkit / mobile-webkit 通过只算 TES
 | 项 | 值 |
 |---|---|
 | PR | #110 `claude/project-thread-ajlkba` |
-| 精确 HEAD | `5616d97`（代码最后改动 `814e1d5`，`5616d97` 仅追加文档） |
+| 精确 HEAD | `22421d3`（含 T6-F1 焦点修复） |
 | 被测页面 | `frontend/harness/popover-repro.html`：真实 `ListeningWorkspace` + `DictionaryPanel`，假媒体时钟 + 页内 fetch stub |
 | 数据 | 无后端、无账号、无学习数据、无网络请求出本机 |
 
@@ -20,8 +20,8 @@ Playwright WebKit 不是 Safari：CI 的 webkit / mobile-webkit 通过只算 TES
 mkdir -p ~/frontend-t6 && cd ~/frontend-t6
 git clone https://github.com/KIHL-11/language-ai-platform.git && cd language-ai-platform
 git fetch origin claude/project-thread-ajlkba
-git checkout --detach 5616d97
-git rev-parse HEAD          # 截图留证：必须是 5616d97…
+git checkout --detach 22421d3
+git rev-parse HEAD          # 截图留证：必须是 22421d3…
 cd frontend && npm ci
 npx vite --host 0.0.0.0 --port 5179 --strictPort
 ```
@@ -53,7 +53,7 @@ Safari 26.2 起原生支持 `scrollend`；更早版本走 150ms 静止 fallback�
 | M5 | 窗口高度拖到约 500px，点击靠下的词 | Popover 放在空间较大的一侧，内容区可滚动，不压住词 |
 | M6 | 打开后把窗口拖窄到 < 640px | 变成底部 Sheet，在可视区内 |
 | M7 | 打开后按 Esc | 关闭，焦点回到词 |
-| M8（T6-F1） | 打开后快速把词滚出再滚回（同一手势内） | 记录：Popover 是否重现、焦点在哪（控制台 `document.activeElement`） |
+| M8（T6-F1） | 打开后快速把词滚出再滚回（同一手势内） | Popover 重现且焦点在 Popover 内，或关闭且焦点回到该词；焦点不得落在 body（控制台 `document.activeElement`） |
 
 ## 3. iPhone Safari 检查项（竖屏起步）
 
