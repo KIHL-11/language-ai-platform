@@ -42,6 +42,28 @@ data "aws_iam_policy_document" "app" {
       values   = ["ssm.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com"]
     }
   }
+  # DEP-02 recovery-point monitor (lap-recovery-point): read-only describe calls
+  # (DescribeSnapshots supports no resource scoping) and metrics in LAP/Backup only.
+  statement {
+    sid       = "DescribeMediaSnapshots"
+    actions   = ["ec2:DescribeSnapshots"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "DescribeOwnDatabaseRestoreWindow"
+    actions   = ["rds:DescribeDBInstances", "rds:DescribeDBInstanceAutomatedBackups"]
+    resources = [aws_db_instance.this.arn, "arn:aws:rds:${var.region}:${data.aws_caller_identity.current.account_id}:auto-backup:*"]
+  }
+  statement {
+    sid       = "PublishBackupMetrics"
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = ["LAP/Backup"]
+    }
+  }
   statement {
     sid       = "ReadReleases"
     actions   = ["s3:GetObject", "s3:GetObjectVersion"]

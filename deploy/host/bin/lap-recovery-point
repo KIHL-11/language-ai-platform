@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Combined DB + media recovery point of one environment (DEP-02).
+
+DLM snapshot schedules only start "within one hour of their scheduled time", so
+a snapshot every 30 minutes is a schedule, not a guarantee. This tool measures
+the recovery points that actually exist and pairs them:
+
+  media  = newest COMPLETED snapshot of the environment's media volume, ordered
+           by StartTime (never by listing or completion order; pending, error
+           and foreign snapshots are not recovery points);
+  pair   = newest completed snapshot S whose DB time T_db = S.StartTime - 2 min
+           lies inside the DB restore window [EarliestTime, LatestRestorableTime];
+  combined recovery point = T_db of that pair.
+
+Problems (exit 2; each also a CloudWatch metric with an alarm, monitoring.tf):
+  - no valid pair, or combined recovery point older than LAP_COMBINED_RPO_SECONDS (3600);
+  - DB LatestRestorableTime older than LAP_DB_RPO_SECONDS (900);
+  - a failed (error) media snapshot in the last 24 h;
+  - a pending snapshot older than LAP_PENDING_MAX_SECONDS (7200);
+  - a completed snapshot that starts in the future (clock skew / bad data).
+
+  lap-recovery-point --evaluate input.json      # pure: no AWS (tests, drills)
+  lap-recovery-point --collect [--publish]      # on the instance (instance role)
+
+Input/collected document:
+  {"now": ISO, "snapshot_group": "lap-staging-media",
+   "snapshots": [{"SnapshotId", "StartTime", "State", "Tags": [{"Key","Value"}]}],
+   "db": {"latest_restorable": ISO, "earliest_restorable": ISO}}
+A synthetic evaluation never proves a real AWS RPO/RTO.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+PAIR_MARGIN = timedelta(minutes=2)
+NAMESPACE = "LAP/Backup"
+
+
+def _limit(name: str, default: int) -> int:
+    return int(os.environ.get(name, default))
+
+
+def parse_time(value: str) -> datetime:
+    text = value.strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        raise ValueError(f"timestamp without a time zone: {value}")
+    return parsed.astimezone(timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if value else None
+
+
+def evaluate(doc: dict) -> dict:
+    combined_max = _limit("LAP_COMBINED_RPO_SECONDS", 3600)
+    db_max = _limit("LAP_DB_RPO_SECONDS", 900)
+    pending_max = _limit("LAP_PENDING_MAX_SECONDS", 7200)
+    now = parse_time(doc["now"])
+    group = doc["snapshot_group"]
+    problems: list[str] = []
+
+    completed: list[tuple[datetime, str]] = []
+    failed_24h: list[str] = []
+    stale_pending: list[str] = []
+    ignored_foreign = 0
+    for snap in doc.get("snapshots", []):
+        tags = {t.get("Key"): t.get("Value") for t in snap.get("Tags", []) or []}
+        if tags.get("SnapshotGroup") != group:
+            ignored_foreign += 1
+            continue
+        start = parse_time(snap["StartTime"])
+        state = snap.get("State")
+        if state == "completed":
+            if start > now:
+                problems.append(f"snapshot {snap['SnapshotId']} starts in the future ({_iso(start)})")
+                continue
+            completed.append((start, snap["SnapshotId"]))
+        elif state in ("error", "recoverable"):
+            if now - start <= timedelta(hours=24):
+                failed_24h.append(snap["SnapshotId"])
+        elif state == "pending":
+            if (now - start).total_seconds() > pending_max:
+                stale_pending.append(snap["SnapshotId"])
+    completed.sort(reverse=True)  # newest StartTime first, whatever the input order
+
+    db = doc.get("db") or {}
+    latest = parse_time(db["latest_restorable"]) if db.get("latest_restorable") else None
+    earliest = parse_time(db["earliest_restorable"]) if db.get("earliest_restorable") else None
+    db_lag = (now - latest).total_seconds() if latest else None
+    if latest is None:
+        problems.append("database has no LatestRestorableTime")
+    elif db_lag > db_max:
+        problems.append(f"database restore point is {int(db_lag)} s old (limit {db_max} s)")
+
+    media_age = (now - completed[0][0]).total_seconds() if completed else None
+    if not completed:
+        problems.append("no completed media snapshot")
+
+    pair = None
+    if latest is not None:
+        for start, snap_id in completed:
+            t_db = start - PAIR_MARGIN
+            if t_db <= latest and (earliest is None or t_db >= earliest):
+                pair = {"snapshot_id": snap_id, "snapshot_start": _iso(start), "db_restore_time": _iso(t_db)}
+                break
+    combined_age = (now - parse_time(pair["db_restore_time"])).total_seconds() if pair else None
+    if completed and latest is not None and pair is None:
+        problems.append("no media snapshot pairs with the database restore window")
+    if combined_age is not None and combined_age > combined_max:
+        problems.append(f"combined recovery point is {int(combined_age)} s old (limit {combined_max} s)")
+    if failed_24h:
+        problems.append(f"failed media snapshots in the last 24 h: {', '.join(sorted(failed_24h))}")
+    if stale_pending:
+        problems.append(f"media snapshots pending longer than {pending_max} s: {', '.join(sorted(stale_pending))}")
+
+    return {
+        "now": _iso(now),
+        "snapshot_group": group,
+        "latest_completed_media": {"snapshot_id": completed[0][1], "start": _iso(completed[0][0])} if completed else None,
+        "media_age_s": media_age,
+        "db_latest_restorable": _iso(latest),
+        "db_lag_s": db_lag,
+        "pair": pair,
+        "combined_recovery_point": pair["db_restore_time"] if pair else None,
+        "combined_age_s": combined_age,
+        "failed_snapshots_24h": sorted(failed_24h),
+        "stale_pending": sorted(stale_pending),
+        "ignored_foreign_snapshots": ignored_foreign,
+        "problems": problems,
+        "ok": not problems,
+    }
+
+
+def metrics(report: dict) -> list[dict]:
+    """CloudWatch datapoints. A missing value is reported as a breaching value, never omitted."""
+    big = 10 ** 9
+
+    def value(v):
+        return float(v) if v is not None else float(big)
+
+    return [
+        {"MetricName": "CombinedRecoveryPointAgeSeconds", "Value": value(report["combined_age_s"]), "Unit": "Seconds"},
+        {"MetricName": "MediaRecoveryPointAgeSeconds", "Value": value(report["media_age_s"]), "Unit": "Seconds"},
+        {"MetricName": "DbRestoreLagSeconds", "Value": value(report["db_lag_s"]), "Unit": "Seconds"},
+        {"MetricName": "RecoveryPairValid", "Value": 1.0 if report["pair"] else 0.0, "Unit": "Count"},
+        {"MetricName": "FailedSnapshots24h", "Value": float(len(report["failed_snapshots_24h"])), "Unit": "Count"},
+        {"MetricName": "StalePendingSnapshots", "Value": float(len(report["stale_pending"])), "Unit": "Count"},
+    ]
+
+
+def _aws(*args: str) -> dict:
+    out = subprocess.run(["aws", *args, "--output", "json"], capture_output=True, text=True, timeout=120, check=True)
+    return json.loads(out.stdout or "{}")
+
+
+def collect(env: str, region: str) -> dict:
+    name = f"lap-{env}"
+    group = f"{name}-media"
+    snaps = _aws("ec2", "describe-snapshots", "--region", region, "--owner-ids", "self",
+                 "--filters", f"Name=tag:SnapshotGroup,Values={group}")
+    db = _aws("rds", "describe-db-instances", "--region", region, "--db-instance-identifier", name)["DBInstances"][0]
+    backups = _aws("rds", "describe-db-instance-automated-backups", "--region", region,
+                   "--db-instance-identifier", name).get("DBInstanceAutomatedBackups", [])
+    window = next((b.get("RestoreWindow") or {} for b in backups if b.get("Status") == "active"), {})
+    return {
+        "now": _iso(datetime.now(timezone.utc)),
+        "snapshot_group": group,
+        "snapshots": [
+            {k: s.get(k) for k in ("SnapshotId", "StartTime", "State", "Tags")} for s in snaps.get("Snapshots", [])
+        ],
+        "db": {"latest_restorable": db.get("LatestRestorableTime"), "earliest_restorable": window.get("EarliestTime")},
+    }
+
+
+def publish(env: str, region: str, report: dict) -> None:
+    data = [dict(m, Dimensions=[{"Name": "Env", "Value": env}]) for m in metrics(report)]
+    subprocess.run(["aws", "cloudwatch", "put-metric-data", "--region", region, "--namespace", NAMESPACE,
+                    "--metric-data", json.dumps(data)], check=True, timeout=120, capture_output=True)
+
+
+def _instance_env(path: str = "/etc/language-ai/instance.env") -> dict:
+    values = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if "=" in line and not line.startswith("#"):
+                    key, _, val = line.strip().partition("=")
+                    values[key] = val
+    except FileNotFoundError:
+        pass
+    return values
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--evaluate", metavar="FILE", help="evaluate a collected/synthetic document (no AWS)")
+    mode.add_argument("--collect", action="store_true", help="collect from AWS with the instance role")
+    parser.add_argument("--publish", action="store_true", help="with --collect: publish CloudWatch metrics")
+    args = parser.parse_args(argv)
+    if args.evaluate:
+        with open(args.evaluate, encoding="utf-8") as handle:
+            report = evaluate(json.load(handle))
+    else:
+        inst = _instance_env()
+        env, region = inst.get("LAP_ENV"), inst.get("LAP_REGION")
+        if env not in ("staging", "production") or not region:
+            print("lap-recovery-point: LAP_ENV/LAP_REGION missing in instance.env", file=sys.stderr)
+            return 1
+        report = evaluate(collect(env, region))
+        if args.publish:
+            publish(env, region, report)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["ok"] else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

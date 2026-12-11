@@ -50,6 +50,8 @@ jobs:
         run: terraform test
       - name: SES sender policy behaviour (IAM model, no AWS, no mail - DEP-01)
         run: python3 ../scripts/test_ses_policy.py terraform
+      - name: Recovery point pairing and alarm logic (synthetic, no AWS - DEP-02)
+        run: python3 ../scripts/test_recovery_point.py
       - name: Checkov (reviewed exceptions only)
         run: |
           python3 -m pip install --quiet --user checkov

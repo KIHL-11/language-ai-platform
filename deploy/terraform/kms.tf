@@ -63,3 +63,47 @@ resource "aws_kms_alias" "dr" {
   name          = "alias/${local.name}-dr"
   target_key_id = aws_kms_key.dr[0].key_id
 }
+
+# Alerts topic key. CloudWatch alarms and EventBridge can publish to an
+# encrypted SNS topic only with a customer managed key that grants them
+# GenerateDataKey/Decrypt (the AWS managed aws/sns key cannot be used:
+# docs.aws.amazon.com/sns/latest/dg/sns-key-management.html). A separate key,
+# so these services never get any use of the data key above.
+resource "aws_kms_key" "alerts" {
+  description             = "${local.name} alerts topic"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AccountAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "CloudWatchAlarmsPublish"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
+      },
+      {
+        # aws:SourceAccount/SourceArn are not supported for EventBridge-to-encrypted-topic (SNS docs).
+        Sid       = "EventBridgePublish"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
+      }
+    ]
+  })
+}
+
+resource "aws_kms_alias" "alerts" {
+  name          = "alias/${local.name}-alerts"
+  target_key_id = aws_kms_key.alerts.key_id
+}

@@ -1,12 +1,16 @@
-# Media volume snapshots (Combined DB + media RPO <= 1 h):
-#  - two hourly schedules offset by 30 minutes = one snapshot every 30 minutes,
-#    kept media_snapshot_retain_hours;
+# Media volume snapshots (targets: DB RPO <= 15 min, combined DB + media RPO
+# <= 1 h, RTO <= 4 h - targets, not measured results):
+#  - two hourly schedules offset by 30 minutes, kept media_snapshot_retain_hours;
+#    DLM starts each run only "within one hour of its scheduled time" (AWS
+#    docs), so this is a 30-minute SCHEDULE, not a guaranteed 30-minute RPO;
 #  - one daily snapshot kept media_daily_snapshot_retain_days, copied to the DR
 #    region when enable_cross_region_backup is set.
+# The recovery points that actually exist are measured every 5 minutes
+# (lap-recovery-point) and alarmed on in monitoring.tf (DEP-02).
 # The database side is RDS automated backups + PITR (database.tf): transaction
 # logs every 5 minutes, retention var.db_backup_retention_days.
-# Restore pairs a media snapshot (start time Ts) with a DB PITR to Ts - 2 min;
-# see docs/DEPLOYMENT-AWS-STAGING-RUNBOOK.md.
+# Restore pairs a COMPLETED media snapshot (start time Ts) with a DB PITR to
+# Ts - 2 min; see docs/DEPLOYMENT-AWS-STAGING-RUNBOOK.md section 4.
 resource "aws_dlm_lifecycle_policy" "media" {
   description        = "${local.name} media volume snapshots"
   execution_role_arn = aws_iam_role.dlm.arn

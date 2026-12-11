@@ -18,5 +18,5 @@ CONF
 install -d -m 0750 -o lap -g lap /var/lib/language-ai /var/lib/language-ai/cache /var/lib/language-ai/storage /var/lib/language-ai/media
 [ -L /opt/language-ai/current ] || ln -sfn "$rel" /opt/language-ai/current
 systemctl daemon-reload
-systemctl enable language-ai-secrets.service language-ai.service language-ai-healthcheck.timer caddy
+systemctl enable language-ai-secrets.service language-ai.service language-ai-healthcheck.timer language-ai-backup-check.timer caddy
 echo "installed host configuration for $env from $(basename "$rel")"

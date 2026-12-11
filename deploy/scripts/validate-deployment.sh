@@ -162,7 +162,7 @@ if [ "$mode" = systemd ]; then
   printf '[Service]\nEnvironment=LAP_SECRETS_JSON=%s\n' "$work/secrets.json" > /etc/systemd/system/language-ai-secrets.service.d/validate.conf
   systemctl daemon-reload
   check "language-ai.service requires the /srv/media mount unit" bash -c "systemctl show -p Requires --value language-ai | grep -qw srv-media.mount && systemctl show -p After --value language-ai | grep -qw srv-media.mount"
-  check "systemd units verify" systemd-analyze verify /etc/systemd/system/language-ai.service /etc/systemd/system/language-ai-secrets.service /etc/systemd/system/language-ai-healthcheck.service /etc/systemd/system/language-ai-healthcheck.timer
+  check "systemd units verify" systemd-analyze verify /etc/systemd/system/language-ai.service /etc/systemd/system/language-ai-secrets.service /etc/systemd/system/language-ai-healthcheck.service /etc/systemd/system/language-ai-healthcheck.timer /etc/systemd/system/language-ai-backup-check.service /etc/systemd/system/language-ai-backup-check.timer
   systemctl restart language-ai-secrets.service caddy
   systemctl restart language-ai
   export LAP_CA_FILE=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
