@@ -100,6 +100,11 @@ export default function ListeningWorkspace({
     setDictionarySelection({ selection, anchor })
   }, [])
   const closeDictionary = useCallback(() => setDictionarySelection(null), [])
+  // While the mobile dictionary sheet is open it owns the scroll position (it keeps the tapped word
+  // visible above itself), so auto-follow pauses and catches up when the sheet closes.
+  const [dictionaryPlacement, setDictionaryPlacement] = useState<'above' | 'below' | 'sheet' | null>(null)
+  const dictionarySheetOpen = dictionarySelection !== null && dictionaryPlacement === 'sheet' &&
+    sourceVisible && !(mode === 'blind' && !blindRevealed)
   const reflectSavedWord = useCallback((saved: StudyItem) => {
     setCandidates((values) => values.map((candidate) =>
       candidate.kind === 'word' &&
@@ -218,12 +223,12 @@ export default function ListeningWorkspace({
   }, [item.id, learnerId])
 
   useEffect(() => {
-    if (!autoFollow || !currentSentence) return
+    if (!autoFollow || !currentSentence || dictionarySheetOpen) return
     transcriptRows.current.get(currentSentence.id)?.scrollIntoView?.({
       block: 'nearest',
       behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     })
-  }, [autoFollow, currentSentence])
+  }, [autoFollow, currentSentence, dictionarySheetOpen])
 
   const selectSentence = useCallback((index: number) => {
     const sentence = sentences[index]
@@ -399,7 +404,7 @@ export default function ListeningWorkspace({
             </> : <p className="mt-3">This Lesson has no transcript sentences.</p>}
           </div>
 
-          {dictionarySelection && !hideText && sourceVisible && <DictionaryPanel selection={dictionarySelection.selection} anchor={dictionarySelection.anchor} onClose={closeDictionary} onStudyItemSaved={reflectSavedWord} />}
+          {dictionarySelection && !hideText && sourceVisible && <DictionaryPanel selection={dictionarySelection.selection} anchor={dictionarySelection.anchor} onClose={closeDictionary} onStudyItemSaved={reflectSavedWord} onPlacementChange={setDictionaryPlacement} />}
 
           <div className="mt-5 flex flex-wrap gap-2" aria-label="Listening mode">
             {(['listen', 'blind', 'dictation'] as const).map((value) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => changeMode(value)} className="h-10 border border-[#176b5b] px-4 aria-pressed:bg-[#176b5b] aria-pressed:text-white">{value[0].toUpperCase() + value.slice(1)}</button>)}

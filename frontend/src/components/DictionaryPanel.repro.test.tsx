@@ -160,3 +160,47 @@ describe('T1 repro: auto-follow programmatic scroll vs dictionary popover', () =
     expect(screen.queryByLabelText('Contextual dictionary')).toBeInTheDocument()
   })
 })
+
+describe('R4: mobile sheet owns scrolling while open', () => {
+  it('pauses auto-follow while the sheet is open and catches up when it closes', async () => {
+    setLayoutViewport(390, 844, new FakeVisualViewport(390, 844))
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    const fake = new FakeController()
+    const factory: ListeningControllerFactory = vi.fn().mockResolvedValue({ controller: fake, kind: 'audio', message: null })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    render(<ListeningWorkspace item={libraryItem} onBack={vi.fn()} controllerFactory={factory} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled())
+    const transcript = screen.getByRole('heading', { name: 'Synchronized transcript' }).closest('section')!
+    fireEvent.click(within(within(transcript).getAllByRole('listitem')[0]).getByRole('button', { name: 'Look up Sentence' }))
+    const panel = await screen.findByLabelText('Contextual dictionary')
+    expect(panel).toHaveAttribute('data-placement', 'sheet')
+    scrollIntoView.mockClear()
+    const seeksBefore = fake.seek.mock.calls.length
+
+    fake.time = 2.2
+    await act(async () => { vi.advanceTimersByTime(250) })
+    expect(screen.getByText(/CURRENT SENTENCE 03 \/ 03/)).toBeInTheDocument()
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    // Playback state is untouched by the pause.
+    expect(fake.seek).toHaveBeenCalledTimes(seeksBefore)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close dictionary' }))
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('opening on a partly clipped word', () => {
+  it('reveals the word minimally instead of closing immediately', async () => {
+    const anchor = createAnchor(-20) // mostly above the viewport
+    const rect = vi.mocked(anchor.getBoundingClientRect)
+    anchor.scrollIntoView = vi.fn(() => {
+      rect.mockReturnValue({ top: 12, right: 160, bottom: 36, left: 100, width: 60, height: 24, x: 100, y: 12, toJSON: () => ({}) })
+    })
+    const onClose = vi.fn()
+    render(<DictionaryPanel selection={{ word: 'Sentence', sentence: 'Sentence 2.', language: 'en' }} anchor={anchor} onClose={onClose} />)
+    expect(await screen.findByLabelText('Contextual dictionary')).toBeInTheDocument()
+    expect(anchor.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+})

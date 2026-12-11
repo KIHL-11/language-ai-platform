@@ -2,6 +2,8 @@
 // Runs against a local Vite dev server serving frontend/harness/popover-repro.html:
 // no backend, no account, no cloud sandbox, no learning data. Independent of the
 // Cloud E2E config (../playwright.config.ts) and of the required checks.
+import { fileURLToPath } from 'node:url'
+
 import { defineConfig, devices } from '@playwright/test'
 
 const port = Number(process.env.REPRO_PORT ?? 5179)
@@ -24,7 +26,8 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   webServer: {
-    command: `npm --prefix ../../frontend exec -- vite --host 127.0.0.1 --port ${port} --strictPort`,
+    command: `npx vite --host 127.0.0.1 --port ${port} --strictPort`,
+    cwd: fileURLToPath(new URL('../../frontend', import.meta.url)),
     url: `http://127.0.0.1:${port}/harness/popover-repro.html`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

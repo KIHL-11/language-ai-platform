@@ -42,17 +42,28 @@ function rowWord(page: Page, rowIndex: number) {
 // The dialog's accessible name comes from aria-labelledby (the headword), so match the aria-label attribute.
 const dialog = (page: Page) => page.locator('[role="dialog"][aria-label="Contextual dictionary"]')
 
-/** Scroll the transcript (and, if needed, the page) so the anchor's top sits at `y` in the viewport. */
+/**
+ * Bring the anchor into view, then move it to `y` (viewport px): page scroll first, then the
+ * transcript list for the remainder. Asserts the word really is visible inside the list afterwards.
+ */
 async function placeAnchorAt(page: Page, anchor: Locator, y: number) {
   await anchor.evaluate((element, targetY) => {
+    element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    window.scrollBy({ top: element.getBoundingClientRect().top - targetY, behavior: 'instant' })
     const list = element.closest('ol')!
-    list.scrollTop += element.getBoundingClientRect().top - targetY
-    window.scrollBy(0, element.getBoundingClientRect().top - targetY)
+    list.scrollTo({ top: list.scrollTop + element.getBoundingClientRect().top - targetY, behavior: 'instant' })
   }, y)
   await page.waitForTimeout(100)
+  const listBox = await box(transcript(page))
+  const anchorBox = await box(anchor)
+  expect(anchorBox.y, 'precondition: word inside the transcript box').toBeGreaterThanOrEqual(listBox.y - 0.5)
+  expect(anchorBox.y + anchorBox.height).toBeLessThanOrEqual(listBox.y + listBox.height + 0.5)
 }
 
 test.describe('T1 repro: auto-follow programmatic scroll', () => {
+  // On mobile the sheet pauses auto-follow while open (Owner decision for R4); covered by the R4 tests.
+  test.skip(({ isMobile }) => isMobile, 'mobile: auto-follow is paused while the sheet is open (see R4 tests)')
+
   test('popover on a still-visible transcript word stays open while playback auto-follows', async ({ page }) => {
     await open(page)
     const list = transcript(page)
@@ -86,6 +97,46 @@ test.describe('T1 repro: auto-follow programmatic scroll', () => {
 
     // Expected: the popover survives a programmatic scroll that leaves its word visible.
     await expect(dialog(page)).toBeVisible()
+  })
+})
+
+test.describe('T3: user scroll behaviour', () => {
+  test.skip(({ isMobile }) => isMobile, 'wheel scrolling is a desktop input')
+
+  test('a small user scroll keeps the popover attached to its word', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await open(page)
+    const list = transcript(page)
+    const anchor = rowWord(page, 2)
+    await anchor.click()
+    const panel = dialog(page)
+    await expect(panel.getByRole('heading', { name: 'sentence' })).toBeVisible()
+    const listBox = await box(list)
+    await page.mouse.move(listBox.x + 40, listBox.y + 20)
+    await page.mouse.wheel(0, 60)
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+    await page.waitForTimeout(400)
+    await expect(panel).toBeVisible()
+    const anchorBox = await box(anchor)
+    const panelBox = await box(panel)
+    expect(intersects(panelBox, anchorBox)).toBe(false)
+    // Attached: 8px gap on the chosen side.
+    const gap = panelBox.y >= anchorBox.y ? panelBox.y - (anchorBox.y + anchorBox.height) : anchorBox.y - (panelBox.y + panelBox.height)
+    expect(Math.abs(gap - 8)).toBeLessThanOrEqual(1)
+  })
+
+  test('scrolling the word out of view closes the popover once scrolling ends', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await open(page)
+    const list = transcript(page)
+    const anchor = rowWord(page, 0)
+    await anchor.click()
+    await expect(dialog(page)).toBeVisible()
+    const listBox = await box(list)
+    await page.mouse.move(listBox.x + 40, listBox.y + listBox.height - 20)
+    await page.mouse.wheel(0, 800)
+    await expect(dialog(page)).toHaveCount(0)
+    await expect(anchor).toBeFocused()
   })
 })
 
@@ -144,34 +195,64 @@ test.describe('T1 repro: resize boundaries', () => {
     }
   })
 
-  test('crossing the narrow breakpoint switches to a sheet that stays inside the viewport', async ({ page }) => {
+  test('crossing the narrow breakpoint with the word still visible switches to a sheet inside the viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 900 })
+    await open(page)
+    const anchor = rowWord(page, 1)
+    await placeAnchorAt(page, anchor, 250)
+    await anchor.click()
+    const panel = dialog(page)
+    await expect(panel).toHaveAttribute('data-placement', /below|above/)
+
+    await page.setViewportSize({ width: 600, height: 900 })
+    const anchorBox = await box(anchor)
+    expect(anchorBox.y + anchorBox.height, 'precondition: word still on screen after resize').toBeLessThanOrEqual(900)
+    expect(anchorBox.y).toBeGreaterThanOrEqual(0)
+    await expect(panel).toHaveAttribute('data-placement', 'sheet')
+    const panelBox = await box(panel)
+    expect(panelBox.x).toBeGreaterThanOrEqual(0)
+    expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(600)
+    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(900)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no horizontal overflow').toBe(true)
+    expect(intersects(panelBox, await box(anchor)), 'sheet covers the clicked word').toBe(false)
+
+    await page.setViewportSize({ width: 700, height: 900 })
+    await expect(panel).toHaveAttribute('data-placement', /below|above/)
+  })
+
+  test('a resize that reflows the word out of view closes the popover and returns focus to the word', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 800 })
     await open(page)
     const anchor = rowWord(page, 1)
     await anchor.scrollIntoViewIfNeeded()
     await anchor.click()
-    const panel = dialog(page)
-    await expect(panel).toHaveAttribute('data-placement', /below|above/)
+    await expect(dialog(page)).toBeVisible()
 
     await page.setViewportSize({ width: 390, height: 700 })
-    await expect(panel).toHaveAttribute('data-placement', 'sheet')
-    const panelBox = await box(panel)
-    expect(panelBox.x).toBeGreaterThanOrEqual(0)
-    expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(390)
-    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(700)
+    // Defined behaviour: the word left the visible area without a scroll in progress -> close safely.
+    await expect(dialog(page)).toHaveCount(0)
+    await expect(anchor).toBeFocused()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no horizontal overflow').toBe(true)
-
-    await page.setViewportSize({ width: 1024, height: 800 })
-    await expect(panel).toHaveAttribute('data-placement', /below|above/)
   })
 })
 
-test.describe('T1 repro: mobile bottom sheet', () => {
+test.describe('R4: mobile bottom sheet keeps the tapped word visible', () => {
   test.skip(({ isMobile }) => !isMobile, 'mobile viewport only')
 
-  test('sheet stays inside the visual viewport and does not cover the tapped word', async ({ page }) => {
-    // NOTE: "sheet must not cover the tapped word" is a proposed expectation for mobile and needs
-    // product confirmation; the viewport-containment assertions are unconditional.
+  async function scrollPositions(page: Page) {
+    return page.evaluate(() => ({
+      list: document.querySelector('section[aria-labelledby="synchronized-transcript-title"] ol')!.scrollTop,
+      page: document.scrollingElement!.scrollTop,
+    }))
+  }
+
+  async function aboveSheet(anchor: Locator, panel: Locator) {
+    const anchorBox = await box(anchor)
+    const panelBox = await box(panel)
+    return anchorBox.y >= 0 && anchorBox.y + anchorBox.height <= panelBox.y
+  }
+
+  test('a word the sheet would cover is scrolled into view above the sheet', async ({ page }) => {
     await open(page)
     const anchor = rowWord(page, 2)
     const vp = await viewport(page)
@@ -180,13 +261,112 @@ test.describe('T1 repro: mobile bottom sheet', () => {
     const panel = dialog(page)
     await expect(panel).toHaveAttribute('data-placement', 'sheet')
     await expect(panel.getByRole('heading', { name: 'sentence' })).toBeVisible()
+    await page.waitForTimeout(300)
     const panelBox = await box(panel)
     const anchorBox = await box(anchor)
     await page.screenshot({ path: test.info().outputPath('mobile-sheet.png') })
     test.info().annotations.push({ type: 'geometry', description: JSON.stringify({ vp, anchorBox, panelBox }) })
+    // The sheet stays a bottom sheet inside the visible viewport ...
     expect(panelBox.x).toBeGreaterThanOrEqual(0)
     expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(vp.width)
     expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(vp.visualHeight)
+    expect(vp.visualHeight - (panelBox.y + panelBox.height), 'pinned to the bottom').toBeLessThanOrEqual(13)
+    // ... and does not cover the tapped word.
     expect(intersects(panelBox, anchorBox), 'sheet covers the tapped word').toBe(false)
+    expect(anchorBox.y).toBeGreaterThanOrEqual(0)
+    await expect(panel).not.toHaveAttribute('data-context-fallback', 'true')
+  })
+
+  test('an already visible word does not scroll anything', async ({ page }) => {
+    await open(page)
+    const anchor = rowWord(page, 4)
+    await placeAnchorAt(page, anchor, 230)
+    const before = await scrollPositions(page)
+    await anchor.tap()
+    const panel = dialog(page)
+    await expect(panel.getByRole('heading', { name: 'sentence' })).toBeVisible()
+    await page.waitForTimeout(300)
+    expect(await aboveSheet(anchor, panel)).toBe(true)
+    expect(await scrollPositions(page)).toEqual(before)
+  })
+
+  test('auto-follow pauses while the sheet is open and resumes after it closes', async ({ page }) => {
+    await open(page)
+    const anchor = rowWord(page, 4)
+    await placeAnchorAt(page, anchor, 230)
+    await anchor.tap()
+    const panel = dialog(page)
+    await expect(panel.getByRole('heading', { name: 'sentence' })).toBeVisible()
+    await page.waitForTimeout(300)
+    const before = await scrollPositions(page)
+    await page.evaluate(() => window.__repro.setTime(window.__repro.sentenceStart(12)))
+    await expect(page.getByText(/CURRENT SENTENCE 13 \//)).toBeAttached()
+    await page.waitForTimeout(900)
+    // Programmatic scrolling neither closes the sheet nor competes with it.
+    await expect(panel).toBeVisible()
+    expect(await scrollPositions(page)).toEqual(before)
+    expect(await aboveSheet(anchor, panel)).toBe(true)
+
+    await panel.getByRole('button', { name: 'Close dictionary' }).tap()
+    await expect(panel).toHaveCount(0)
+    await expect.poll(async () => (await scrollPositions(page)).list).not.toBe(before.list)
+  })
+
+  test('user scrolling wins: the sheet does not scroll back after the user moves the page', async ({ page }) => {
+    await open(page)
+    const anchor = rowWord(page, 4)
+    await placeAnchorAt(page, anchor, 230)
+    await anchor.tap()
+    const panel = dialog(page)
+    await expect(panel.getByRole('heading', { name: 'sentence' })).toBeVisible()
+    await page.waitForTimeout(300)
+    // Model a touch scroll gesture: touchmove (user intent) followed by the resulting scroll.
+    await page.evaluate(() => {
+      const list = document.querySelector('section[aria-labelledby="synchronized-transcript-title"] ol')!
+      list.dispatchEvent(new Event('touchmove', { bubbles: true }))
+      window.scrollBy({ top: -120, behavior: 'instant' })
+    })
+    await page.waitForTimeout(600)
+    const after = await scrollPositions(page)
+    await page.waitForTimeout(600)
+    expect(await scrollPositions(page), 'no programmatic scroll after the user scrolled').toEqual(after)
+    await expect(panel).toBeVisible()
+  })
+
+  test('a viewport too small for word and sheet shows the sentence inside the sheet', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 160 })
+    await open(page)
+    const anchor = rowWord(page, 2)
+    await placeAnchorAt(page, anchor, 40)
+    await anchor.tap()
+    const panel = dialog(page)
+    await expect(panel).toHaveAttribute('data-placement', 'sheet')
+    await expect(panel).toHaveAttribute('data-context-fallback', 'true')
+    await expect(panel.getByLabel('Source sentence')).toContainText('Sentence 3 explains the word harbour')
+    await page.screenshot({ path: test.info().outputPath('tiny-fallback.png') })
+    const panelBox = await box(panel)
+    expect(panelBox.y).toBeGreaterThanOrEqual(0)
+    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(160)
+  })
+
+  test('rotating to landscape keeps the word uncovered or closes safely', async ({ page }) => {
+    await open(page)
+    const anchor = rowWord(page, 2)
+    const vp = await viewport(page)
+    await placeAnchorAt(page, anchor, Math.round(vp.height * 0.4))
+    await anchor.tap()
+    const panel = dialog(page)
+    await expect(panel.getByRole('heading', { name: 'sentence' })).toBeVisible()
+    await page.setViewportSize({ width: vp.height, height: vp.width })
+    await page.waitForTimeout(400)
+    await page.screenshot({ path: test.info().outputPath('rotated.png') })
+    if (await panel.count() === 0) {
+      await expect(anchor).toBeFocused()
+      return
+    }
+    const panelBox = await box(panel)
+    expect(panelBox.y).toBeGreaterThanOrEqual(0)
+    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(vp.width)
+    expect(intersects(panelBox, await box(anchor)), 'popover covers the word after rotation').toBe(false)
   })
 })

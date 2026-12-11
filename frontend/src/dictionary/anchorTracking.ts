@@ -1,0 +1,145 @@
+import type { VisibleViewport } from './popoverPosition'
+
+
+/** Delay used to detect the end of a scroll where the `scrollend` event is unavailable. */
+export const SCROLL_SETTLE_FALLBACK_MS = 150
+
+const CLIPS = new Set(['auto', 'scroll', 'hidden', 'clip'])
+
+/**
+ * Whether at least half of the anchor is visible: inside the visible viewport and not clipped
+ * by any scrolling/clipping ancestor (e.g. the transcript list).
+ *
+ * An anchor without a layout box (0x0, e.g. in jsdom) cannot be judged and is treated as visible;
+ * a detached anchor is handled separately by the caller via `isConnected`.
+ */
+export function isAnchorVisible(anchor: Element, visible: VisibleViewport): boolean {
+  const rect = anchor.getBoundingClientRect()
+  if (rect.width === 0 && rect.height === 0) return true
+  let top = Math.max(rect.top, visible.top)
+  let bottom = Math.min(rect.bottom, visible.top + visible.height)
+  let left = Math.max(rect.left, visible.left)
+  let right = Math.min(rect.right, visible.left + visible.width)
+  for (
+    let element = anchor.parentElement;
+    element && element !== document.body && element !== document.documentElement;
+    element = element.parentElement
+  ) {
+    const style = getComputedStyle(element)
+    const clipsY = CLIPS.has(style.overflowY)
+    const clipsX = CLIPS.has(style.overflowX)
+    if (!clipsX && !clipsY) continue
+    const box = element.getBoundingClientRect()
+    if (clipsY) {
+      top = Math.max(top, box.top)
+      bottom = Math.min(bottom, box.bottom)
+    }
+    if (clipsX) {
+      left = Math.max(left, box.left)
+      right = Math.min(right, box.right)
+    }
+  }
+  return bottom - top >= Math.max(1, rect.height / 2) && right - left >= Math.max(1, Math.min(rect.width / 2, 8))
+}
+
+export function supportsScrollEnd(): boolean {
+  return typeof window !== 'undefined' && 'onscrollend' in window
+}
+
+interface ScrollLifecycleHandlers {
+  /** Scrolls whose target this returns true for are ignored (e.g. scrolling inside the popover). */
+  ignore: (target: EventTarget | null) => boolean
+  onScroll: () => void
+  onSettled: () => void
+}
+
+/**
+ * Observe every scroll on the page (capture phase, any scroll container, user or programmatic)
+ * and report when scrolling has settled: on `scrollend` where supported, otherwise after
+ * SCROLL_SETTLE_FALLBACK_MS without further scroll events.
+ */
+export function observeScrollLifecycle({ ignore, onScroll, onSettled }: ScrollLifecycleHandlers): () => void {
+  const nativeScrollEnd = supportsScrollEnd()
+  let fallbackTimer: number | undefined
+  // Several containers can scroll at once (scrollIntoView scrolls every scrollable ancestor);
+  // scrolling has settled only when each of them has reported `scrollend`.
+  const scrolling = new Set<EventTarget>()
+  const handleScroll = (event: Event) => {
+    if (ignore(event.target)) return
+    onScroll()
+    if (nativeScrollEnd) {
+      if (event.target) scrolling.add(event.target)
+      return
+    }
+    window.clearTimeout(fallbackTimer)
+    fallbackTimer = window.setTimeout(onSettled, SCROLL_SETTLE_FALLBACK_MS)
+  }
+  const handleScrollEnd = (event: Event) => {
+    if (ignore(event.target)) return
+    if (event.target) scrolling.delete(event.target)
+    if (scrolling.size === 0) onSettled()
+  }
+  document.addEventListener('scroll', handleScroll, { capture: true, passive: true })
+  if (nativeScrollEnd) document.addEventListener('scrollend', handleScrollEnd, { capture: true, passive: true })
+  return () => {
+    window.clearTimeout(fallbackTimer)
+    document.removeEventListener('scroll', handleScroll, { capture: true })
+    if (nativeScrollEnd) document.removeEventListener('scrollend', handleScrollEnd, { capture: true })
+  }
+}
+
+const SHEET_GAP = 8
+const VISIBLE_EDGE = 12
+
+function canScrollY(element: Element): boolean {
+  const overflowY = getComputedStyle(element).overflowY
+  return (overflowY === 'auto' || overflowY === 'scroll') && element.scrollHeight > element.clientHeight
+}
+
+function scrollElementBy(element: Element, delta: number): number {
+  const max = element.scrollHeight - element.clientHeight
+  const before = element.scrollTop
+  const target = Math.min(Math.max(0, before + delta), Math.max(0, max))
+  if (target === before) return 0
+  // Instant on purpose: a deterministic one-shot reveal cannot race other smooth scrolls.
+  if (typeof element.scrollTo === 'function') element.scrollTo({ top: target, behavior: 'instant' })
+  else element.scrollTop = target
+  return element.scrollTop - before
+}
+
+/** Scroll the anchor's scroll containers (innermost first, then the page) by `delta` px. */
+function scrollAncestorsBy(anchor: Element, delta: number) {
+  let remaining = delta
+  for (let element = anchor.parentElement; element && Math.abs(remaining) >= 1; element = element.parentElement) {
+    if (element === document.body || element === document.documentElement) break
+    if (canScrollY(element)) remaining -= scrollElementBy(element, remaining)
+  }
+  const page = document.scrollingElement
+  if (page && Math.abs(remaining) >= 1) remaining -= scrollElementBy(page, remaining)
+}
+
+export type SheetRevealResult = 'visible' | 'scrolled' | 'fallback'
+
+/**
+ * Make the tapped word and one line of context visible above the mobile bottom sheet with the
+ * smallest scroll of its own scroll containers. Does nothing when the word is already visible.
+ * Returns 'fallback' when the visible area above the sheet cannot hold the word (tiny viewport,
+ * or the containers cannot scroll far enough); the sheet then shows the sentence itself.
+ */
+export function revealAnchorAboveSheet(anchor: Element, sheetTop: number, visible: VisibleViewport): SheetRevealResult {
+  const limitTop = visible.top + VISIBLE_EDGE
+  const limitBottom = sheetTop - SHEET_GAP
+  const initial = anchor.getBoundingClientRect()
+  if (initial.width === 0 && initial.height === 0) return 'visible'
+  const room = limitBottom - limitTop
+  if (room < initial.height) return 'fallback'
+  const context = Math.min(initial.height, (room - initial.height) / 2)
+  const fits = (rect: DOMRect) => rect.top - context >= limitTop - 0.5 && rect.bottom + context <= limitBottom + 0.5
+  if (fits(initial)) return 'visible'
+  const delta = initial.bottom + context > limitBottom
+    ? initial.bottom + context - limitBottom
+    : initial.top - context - limitTop
+  scrollAncestorsBy(anchor, delta)
+  const after = anchor.getBoundingClientRect()
+  return after.top >= limitTop - 0.5 && after.bottom <= limitBottom + 0.5 ? 'scrolled' : 'fallback'
+}

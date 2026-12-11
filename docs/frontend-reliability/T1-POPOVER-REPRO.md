@@ -27,7 +27,7 @@ with a fake media clock (`window.__repro.setTime`) and an in-page fetch stub. It
 | R1 | Auto-follow `scrollIntoView({behavior:'smooth'})` closes an open popover whose word is **still visible** | `auto-follow programmatic scroll` (e2e) + jsdom `keeps a transcript-word popover open…` | FAIL (reproduced) | FAIL (reproduced) | CI workflow (not runnable here: browser download hosts blocked) |
 | R2 | Clamp makes the popover **cover the clicked word** (desktop, short viewport) | e2e `1024x500`, `1280x560`; unit `below`/`above`/resize sweep (79 of 112 sweep cases covered or out of view) | FAIL (reproduced) | n/a | CI workflow |
 | R3 | Window height shrink → popover re-clamped **over** the word | e2e `shrinking the window height…` | FAIL (reproduced) | n/a | CI workflow |
-| R4 | Mobile bottom sheet covers the tapped word in the lower half of the screen | e2e `mobile bottom sheet` | n/a | FAIL (reproduced) — *expectation needs product confirmation* | CI workflow |
+| R4 | Mobile bottom sheet covers the tapped word in the lower half of the screen | e2e `mobile bottom sheet` | n/a | FAIL (reproduced) — confirmed UX defect (Owner, 2026-12-11) | CI workflow |
 | R5 | Sheet ignores `visualViewport` (soft keyboard) — bottom edge at 832px in a 400px visible area | jsdom `keeps the narrow bottom sheet above an open soft keyboard` | FAIL (jsdom model) | — | needs REAL-MAC / iOS device |
 | R6 | Panel does not react to `visualViewport` `resize` (only `window.resize`) | jsdom `repositions when only the visual viewport resizes` | FAIL (jsdom model) | — | needs device |
 | OK | Crossing the 640px breakpoint while open → sheet, inside viewport, no horizontal overflow, and back | e2e `crossing the narrow breakpoint…` | PASS | n/a | CI workflow |
@@ -60,5 +60,5 @@ Evidence screenshots: [`evidence/t1-before/`](evidence/t1-before/)
 
 ## Status
 
-IMPLEMENTED: n/a (repro only) · TESTED: Chromium + Mobile Chromium locally; Firefox/WebKit pending CI ·
+IMPLEMENTED: see [T3-T4-IMPLEMENTATION-REPORT.md](T3-T4-IMPLEMENTATION-REPORT.md) (fix commits on the same branch). R4 confirmed as a UX defect by the Owner on 2026-12-11.
 REVIEWED: no · MERGED: no · REAL-MAC VERIFIED: no.
