@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { LEARNER_ID, LEARNER_KEY, STEPS, nav, seed, waitForScrollIdle } from './t5-fixtures'
+import { LEARNER_ID, LEARNER_KEY, STEPS, nav, seed, waitForScrollIdle } from './t5-fixtures.js'
 
 // Frontend Reliability T5: responsive audit of the main learning pages, 320-1440px.
 //

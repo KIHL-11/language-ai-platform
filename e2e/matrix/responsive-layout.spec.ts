@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { LEARNER_ID, LEARNER_KEY, STEPS, nav, seed, waitForScrollIdle, type Step } from './t5-fixtures'
+import { LEARNER_ID, LEARNER_KEY, STEPS, nav, seed, waitForScrollIdle, type Step } from './t5-fixtures.js'
 
 // Frontend Reliability T7: responsive layout regression for the T5 findings F1, F2, F3, F5,
 // plus the F4 check that is accepted together with #110 (dictionary popover on mobile).
