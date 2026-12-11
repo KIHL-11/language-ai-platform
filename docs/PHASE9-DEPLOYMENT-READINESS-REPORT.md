@@ -48,7 +48,7 @@
 
 | 分类 | 内容 |
 |---|---|
-| IaC | `deploy/terraform`：VPC、安全组（无 SSH，数据库只接受来自应用安全组的连接）、EC2（ARM64 默认、x86_64 备选，只允许 IMDSv2）、EBS 媒体卷、RDS PG16（35 天 PITR、强制 SSL、托管主密码、KMS、日志导出）、每环境一把 KMS key、最小权限 IAM、DLM 媒体快照（每 30 分钟一次，另有每日快照保留 35 天）、每环境一个 SES 身份、SNS 告警、Budget |
+| IaC | `deploy/terraform`：VPC、安全组（无 SSH，数据库只接受来自应用安全组的连接）、EC2（ARM64 默认、x86_64 备选，只允许 IMDSv2）、EBS 媒体卷、RDS PG16（35 天 PITR、强制 SSL、托管主密码、KMS、日志导出）、每环境一把 KMS key、最小权限 IAM、DLM 媒体快照（每 30 分钟一次的**计划**，不是保证，见 DEP-02 和 `PHASE9-FINAL-READY-GATE-REPORT.md`；另有每日快照保留 35 天）、每环境一个 SES 身份、SNS 告警、Budget |
 | 可复现构建 | 两个锁文件：85 个包，全部按 hash 锁定，CPU 版 torch，**没有 CUDA 包**；`build-release.sh` 生成 `RELEASE.json` 和 `MANIFEST.sha256` |
 | Linux 主机 | systemd：单个 worker、以 `lap` 用户运行、release 目录只读、`BindPaths`、`Restart=always`、启动次数限制（StartLimit）、内存上限 3G；加上 secrets 服务、健康检查 timer、Caddy（HSTS、安全头）、`lap-activate`（原子切换和自动回滚）、`lap-migrate`（只给操作员用，拒绝与 runtime 相同的 DSN）、`create-roles.sql` |
 | Secret | 使用 SSM SecureString（每环境一把 KMS key）；只接受白名单内的名称；文件写在 `/run` 下；实例角色读不到 owner 的 DSN |
