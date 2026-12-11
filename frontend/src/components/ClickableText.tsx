@@ -26,7 +26,7 @@ export default function ClickableText({
   onLookup,
   className,
 }: ClickableTextProps) {
-  return <span className={className}>{tokenizeClickableText(text).map((token, index) => token.lexical ? (
+  return <span className={className ? `wrap-anywhere ${className}` : 'wrap-anywhere'}>{tokenizeClickableText(text).map((token, index) => token.lexical ? (
     <button
       key={`${index}-${token.text}`}
       type="button"
