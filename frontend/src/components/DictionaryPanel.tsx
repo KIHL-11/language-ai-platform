@@ -104,6 +104,8 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
   // True while the viewport is being resized (rotation, keyboard, window drag): like scrolling,
   // an out-of-view word only hides the popover until the geometry has settled.
   const resizingRef = useRef(false)
+  const hiddenRef = useRef(false)
+  const focusInsideBeforeHideRef = useRef(false)
   const [layoutVersion, bumpLayoutVersion] = useReducer((value: number) => value + 1, 0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const moreControllerRef = useRef<AbortController | null>(null)
@@ -189,6 +191,11 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
         closeAndRestoreFocus()
         return
       }
+      if (!anchorVisible && !hiddenRef.current) {
+        // visibility:hidden drops focus to <body> in Chromium/Firefox; remember to restore it.
+        focusInsideBeforeHideRef.current = Boolean(panelRef.current?.contains(document.activeElement))
+      }
+      hiddenRef.current = !anchorVisible
       setAnchorHidden(!anchorVisible)
       const next = calculateDictionaryPopoverPosition(
         anchor.getBoundingClientRect(),
@@ -266,6 +273,15 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, 
       mutationObserver.disconnect()
     }
   }, [anchor, onClose, closeAndRestoreFocus])
+
+  // When the popover reappears after its word scrolled back into view, give focus back to it if
+  // it was inside before hiding and the browser moved it to <body> meanwhile (T6-F1).
+  useLayoutEffect(() => {
+    if (anchorHidden || !focusInsideBeforeHideRef.current) return
+    focusInsideBeforeHideRef.current = false
+    const active = document.activeElement
+    if (!active || active === document.body) closeRef.current?.focus({ preventScroll: true })
+  }, [anchorHidden])
 
   useLayoutEffect(() => {
     onPlacementChange?.(position.placement)

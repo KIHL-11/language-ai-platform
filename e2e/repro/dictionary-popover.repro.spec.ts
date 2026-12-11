@@ -147,6 +147,40 @@ test.describe('T3: user scroll behaviour', () => {
   })
 })
 
+test.describe('T6-F1: focus across a hide/reappear within one scroll', () => {
+  test.skip(({ isMobile }) => isMobile, 'wheel scrolling is a desktop input')
+
+  test('focus stays with the popover (or returns to the word if it closed)', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await open(page)
+    const list = transcript(page)
+    const anchor = rowWord(page, 0)
+    await anchor.click()
+    const panel = dialog(page)
+    await expect(panel.getByRole('button', { name: 'Close dictionary' })).toBeFocused()
+    // One smooth scroll out, reversed mid-animation (same probe as T6 P3 on #113).
+    const hiddenMidway = await list.evaluate(async (element) => {
+      element.scrollBy({ top: 700, behavior: 'smooth' })
+      const popover = document.querySelector('[aria-label="Contextual dictionary"]')!
+      const start = performance.now()
+      while (performance.now() - start < 400 && popover.getAttribute('data-anchor-hidden') !== 'true') {
+        await new Promise(requestAnimationFrame)
+      }
+      const hidden = popover.getAttribute('data-anchor-hidden') === 'true'
+      element.scrollTo({ top: 0, behavior: 'smooth' })
+      return hidden
+    })
+    expect(hiddenMidway, 'precondition: the popover was hidden mid-scroll').toBe(true)
+    await page.waitForTimeout(1000)
+    if (await panel.count() > 0) {
+      await expect(panel).toBeVisible()
+      expect(await panel.evaluate((element) => element.contains(document.activeElement)), 'focus inside the popover').toBe(true)
+    } else {
+      await expect(anchor).toBeFocused()
+    }
+  })
+})
+
 test.describe('T1 repro: layout clamp covers the clicked word', () => {
   test.skip(({ isMobile }) => isMobile, 'desktop popover placement; mobile uses the bottom sheet')
 

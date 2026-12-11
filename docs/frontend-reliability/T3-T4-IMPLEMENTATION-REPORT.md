@@ -20,6 +20,7 @@ Repro and before-fix evidence: [T1-POPOVER-REPRO.md](T1-POPOVER-REPRO.md).
 | User scrolls (wheel / touchmove / scroll keys) | User wins: no further automatic reveal until the viewport geometry changes (rotation, keyboard, resize). |
 | Auto-follow vs sheet | While the sheet is open, Listening auto-follow pauses. Closing adds no scroll jump; auto-follow resumes on the next sentence change. Playback, position, progress and SRS are untouched. Desktop popover keeps auto-follow. |
 | Tiny viewport (word and sheet cannot both fit) | The sheet shows the source sentence with the word highlighted (`data-context-fallback`). |
+| Word scrolls out and back within one scroll (T6-F1) | Popover reappears; if focus was inside it before hiding and the browser moved it to `<body>`, focus returns to the Close button (`preventScroll`). |
 | Opening on a partly clipped word | Minimal `scrollIntoView({block:'nearest'})` instead of closing. |
 | Body `MutationObserver` | Kept for anchor-removal detection but coalesced to one update per animation frame; state is only set when the position changes. |
 
