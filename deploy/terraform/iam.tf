@@ -74,28 +74,69 @@ resource "aws_iam_instance_profile" "app" {
 # its policy, never the access key (a key in state would be a secret in state).
 # The Owner creates the key once and stores the derived SMTP password in SSM
 # (runbook). The policy only allows sending as this environment's From address.
+#
+# DEP-01: SES sandbox status is per account AND region, so once production is
+# granted production access in the same account/region, staging would lose the
+# sandbox recipient restriction. Staging therefore carries its own recipient
+# allowlist in IAM, independent of the sandbox:
+# - Allow only if EVERY recipient (To/Cc/Bcc: ses:Recipients) is on the list
+#   (ForAllValues:StringLike) AND the key is present (Null = false; without it
+#   ForAllValues is vacuously true for a request without recipients);
+# - explicit Deny if ANY recipient is not on the list (mixed sends) or the key
+#   is missing - an explicit Deny also wins over any broader policy attached
+#   to this user later.
+# Entries are exact addresses (no * or ?), see var.mail_recipient_allowlist.
+# Semantics: docs.aws.amazon.com/ses/latest/dg/control-user-access.html and the
+# IAM guide on multivalued context keys. Real AWS enforcement is UNVERIFIED
+# until the first staging send test (runbook section 6).
+locals {
+  restrict_recipients = var.env != "production"
+  ses_send_as_this_environment = {
+    Sid       = "SendAsThisEnvironmentOnly"
+    Effect    = "Allow"
+    Action    = "ses:SendRawEmail"
+    Resource  = "*"
+    Condition = { StringEquals = { "ses:FromAddress" = var.mail_from_address } }
+  }
+  ses_smtp_policy_restricted = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      merge(local.ses_send_as_this_environment, {
+        Condition = {
+          StringEquals              = { "ses:FromAddress" = var.mail_from_address }
+          "ForAllValues:StringLike" = { "ses:Recipients" = var.mail_recipient_allowlist }
+          Null                      = { "ses:Recipients" = "false" }
+        }
+      }),
+      {
+        Sid       = "DenyRecipientsOutsideAllowlist"
+        Effect    = "Deny"
+        Action    = ["ses:SendRawEmail", "ses:SendEmail"]
+        Resource  = "*"
+        Condition = { "ForAnyValue:StringNotLike" = { "ses:Recipients" = var.mail_recipient_allowlist } }
+      },
+      {
+        Sid       = "DenySendWithoutRecipients"
+        Effect    = "Deny"
+        Action    = ["ses:SendRawEmail", "ses:SendEmail"]
+        Resource  = "*"
+        Condition = { Null = { "ses:Recipients" = "true" } }
+      },
+    ]
+  })
+  ses_smtp_policy_production = jsonencode({ Version = "2012-10-17", Statement = [local.ses_send_as_this_environment] })
+  ses_smtp_policy            = local.restrict_recipients ? local.ses_smtp_policy_restricted : local.ses_smtp_policy_production
+}
+
 resource "aws_iam_user" "ses_smtp" {
   name = "${local.name}-ses-smtp"
   path = "/lap/"
 }
 
-data "aws_iam_policy_document" "ses_smtp" {
-  statement {
-    sid       = "SendAsThisEnvironmentOnly"
-    actions   = ["ses:SendRawEmail"]
-    resources = ["*"]
-    condition {
-      test     = "StringEquals"
-      variable = "ses:FromAddress"
-      values   = [var.mail_from_address]
-    }
-  }
-}
-
 resource "aws_iam_user_policy" "ses_smtp" {
   name   = "${local.name}-ses-send"
   user   = aws_iam_user.ses_smtp.name
-  policy = data.aws_iam_policy_document.ses_smtp.json
+  policy = local.ses_smtp_policy
 }
 
 # --- DLM service role for media snapshots.

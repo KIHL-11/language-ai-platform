@@ -1,7 +1,9 @@
 name: Deployment validation (isolated, no AWS)
 # Validates the Phase 9 deployment without any cloud account or credentials:
-#  - IaC: terraform fmt/validate (no backend, no plan, no apply) + Checkov with
-#    the reviewed exceptions in deploy/terraform/.checkov.yaml;
+#  - IaC: terraform fmt/validate (no backend, no apply), terraform test with a
+#    mocked provider, the SES sender policy evaluated against documented IAM
+#    semantics, and Checkov with the reviewed exceptions in
+#    deploy/terraform/.checkov.yaml;
 #  - lockfiles: deploy/requirements/*.lock.txt are current for backend/requirements.txt;
 #  - per architecture (x86_64 and ARM64): reproducible release build, the heavy
 #    ML stack imports, the full backend suite with the release venv, and the
@@ -44,6 +46,10 @@ jobs:
       - run: terraform fmt -check -recursive
       - run: terraform init -backend=false -input=false -lockfile=readonly
       - run: terraform validate
+      - name: Terraform tests (mocked provider, plan only - DEP-01 recipient allowlist)
+        run: terraform test
+      - name: SES sender policy behaviour (IAM model, no AWS, no mail - DEP-01)
+        run: python3 ../scripts/test_ses_policy.py terraform
       - name: Checkov (reviewed exceptions only)
         run: |
           python3 -m pip install --quiet --user checkov

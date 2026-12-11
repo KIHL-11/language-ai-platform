@@ -44,6 +44,26 @@ variable "mail_from_address" {
   }
 }
 
+variable "mail_recipient_allowlist" {
+  description = "DEP-01. Staging: the ONLY recipient addresses the staging SMTP user may send to (exact lowercase addresses of verified test inboxes; required, never empty). Production: must be empty (learners sign in with any address)."
+  type        = list(string)
+  default     = []
+  nullable    = false # null falls back to [] and is then refused for staging
+  validation {
+    condition     = var.env == "production" ? length(var.mail_recipient_allowlist) == 0 : length(var.mail_recipient_allowlist) > 0
+    error_message = "mail_recipient_allowlist is required (non-empty) for staging and must be empty for production."
+  }
+  validation {
+    # Exact addresses only: StringLike treats * and ? as wildcards.
+    condition     = alltrue([for a in var.mail_recipient_allowlist : can(regex("^[a-z0-9._+-]+@[a-z0-9-]+(\\.[a-z0-9-]+)+$", a))])
+    error_message = "mail_recipient_allowlist entries must be exact lowercase addresses (no wildcards)."
+  }
+  validation {
+    condition     = length(distinct(var.mail_recipient_allowlist)) == length(var.mail_recipient_allowlist)
+    error_message = "mail_recipient_allowlist must not contain duplicates."
+  }
+}
+
 variable "cpu_architecture" {
   description = "arm64 (Graviton, default) or x86_64 (fallback if an ARM64 dependency check fails)."
   type        = string

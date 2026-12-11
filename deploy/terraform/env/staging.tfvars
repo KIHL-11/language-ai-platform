@@ -2,6 +2,7 @@ env                        = "staging"
 app_hostname               = "staging.example.com"      # Owner: replace with a host name on a domain you control
 mail_domain                = "staging-mail.example.com" # staging-only sending domain
 mail_from_address          = "no-reply@staging-mail.example.com"
+mail_recipient_allowlist   = ["owner@example.com"] # Owner: replace with the verified staging test inboxes (DEP-01)
 cpu_architecture           = "arm64"
 instance_type              = "t4g.medium"
 db_instance_class          = "db.t4g.micro"
