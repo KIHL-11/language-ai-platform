@@ -1,0 +1,93 @@
+// Test-only harness for the T1 Dictionary Popover reproduction (e2e/repro).
+// Mounts the real ListeningWorkspace + DictionaryPanel with a deterministic fake media
+// controller and an in-page fetch stub, so Playwright can drive real layout/scroll in
+// Chromium, WebKit and Firefox without a backend, account or learning data.
+// Not referenced by index.html, so `vite build` does not ship it.
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+
+import '../src/index.css'
+import { cloudAuth } from '../src/auth/client'
+import type { ListeningControllerFactory } from '../src/listening/createController'
+import type { MediaController, MediaControllerStatus } from '../src/listening/mediaController'
+import ListeningWorkspace from '../src/pages/ListeningWorkspace'
+import { dictionaryEntry } from '../src/testFixtures/dictionary'
+import { libraryItem } from '../src/testFixtures/libraryItem'
+import type { LibraryItem } from '../src/types/library'
+
+const SENTENCE_COUNT = 30
+const template = libraryItem.lesson.sentences[0]
+const item: LibraryItem = {
+  ...libraryItem,
+  lesson: {
+    ...libraryItem.lesson,
+    sentences: Array.from({ length: SENTENCE_COUNT }, (_, index) => ({
+      ...template,
+      id: index + 1,
+      text: `Sentence ${index + 1} explains the word harbour in a longer line of context.`,
+      translation: `句子 ${index + 1}。`,
+      start: index * 2,
+      end: index * 2 + 2,
+    })),
+  },
+  listening_progress: { ...libraryItem.listening_progress, last_position_seconds: 0, current_sentence_id: 1 },
+}
+
+class HarnessController implements MediaController {
+  time = 0
+  status: MediaControllerStatus = 'ready'
+  async play() {}
+  pause() {}
+  seek(seconds: number) { this.time = seconds }
+  getCurrentTime() { return this.time }
+  getDuration() { return SENTENCE_COUNT * 2 }
+  setPlaybackRate(rate: number) { return rate }
+  getPlaybackRate() { return 1 }
+  getStatus() { return this.status }
+  destroy() {}
+}
+
+const controller = new HarnessController()
+const factory: ListeningControllerFactory = async () => ({ controller, kind: 'audio', message: null })
+
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+window.fetch = async (input: RequestInfo | URL) => {
+  const url = String(input instanceof Request ? input.url : input)
+  if (url.includes('/dictionary/lookup')) return json(dictionaryEntry)
+  if (url.includes('/study-bank/words/status')) return json({ status: 'unsaved', item: null })
+  if (url.includes('/study-candidates')) return json({ candidates: [] })
+  return json({})
+}
+
+declare global {
+  interface Window {
+    __repro: {
+      /** Move the fake playback clock; the workspace polls it every 200ms. */
+      setTime(seconds: number): void
+      sentenceStart(index: number): number
+      scrollEvents: { target: string; time: number }[]
+    }
+  }
+}
+
+// Same as the unit-test setup: personal (non-cloud) mode, no session bootstrap.
+cloudAuth.usePersonal()
+
+const scrollEvents: { target: string; time: number }[] = []
+document.addEventListener('scroll', (event) => {
+  const target = event.target
+  const name = target instanceof Element ? target.tagName.toLowerCase() : 'document'
+  scrollEvents.push({ target: name, time: performance.now() })
+}, true)
+
+window.__repro = {
+  setTime: (seconds) => { controller.time = seconds },
+  sentenceStart: (index) => index * 2 + 0.5,
+  scrollEvents,
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <ListeningWorkspace item={item} onBack={() => undefined} controllerFactory={factory} />
+  </StrictMode>,
+)

@@ -1,0 +1,58 @@
+# T1 Dictionary Popover reproduction matrix (Frontend Reliability).
+# Independent, NON-required workflow: does not touch the Phase 8/9 workflows, the 5 required
+# checks, deployment, secrets or cloud resources. Runs a local Vite harness only.
+# On main 5bb2614 these tests are EXPECTED TO FAIL (they reproduce open defects).
+name: Frontend popover repro
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'frontend/src/components/DictionaryPanel*'
+      - 'frontend/src/dictionary/**'
+      - 'frontend/src/pages/ListeningWorkspace*'
+      - 'frontend/harness/**'
+      - 'e2e/repro/**'
+      - '.github/workflows/frontend-popover-repro.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-popover-repro-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repro:
+    name: Popover repro (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, firefox, webkit, mobile-chromium, mobile-webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+      - name: Install Playwright
+        run: npm ci && npx playwright install --with-deps ${{ startsWith(matrix.project, 'mobile-') && (matrix.project == 'mobile-webkit' && 'webkit' || 'chromium') || matrix.project }}
+        working-directory: e2e
+      - name: Run reproduction tests
+        run: npx playwright test -c playwright.repro.config.ts --project=${{ matrix.project }}
+        working-directory: e2e/repro
+        env:
+          CI: 'true'
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: popover-repro-${{ matrix.project }}
+          path: |
+            e2e/repro/repro-results/
+            e2e/repro/repro-report/
+          retention-days: 30
