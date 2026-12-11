@@ -97,6 +97,43 @@ document.addEventListener('scroll', (event) => {
   })
 }, true)
 
+// When the popover disappears, record why it might have: anchor connectivity, focus and the
+// geometry of the anchor and every clipping ancestor at that moment.
+let lastAnchor: Element | null = null
+document.addEventListener('click', (event) => {
+  if (event.target instanceof Element && event.target.closest('button[aria-label^="Look up"]')) {
+    lastAnchor = event.target.closest('button')
+  }
+}, true)
+let popoverOpen = false
+new MutationObserver(() => {
+  const open = Boolean(document.querySelector('[aria-label="Contextual dictionary"]'))
+  if (popoverOpen && !open && lastAnchor) {
+    const rect = (element: Element) => {
+      const box = element.getBoundingClientRect()
+      return [Math.round(box.top), Math.round(box.bottom), Math.round(box.left), Math.round(box.right)]
+    }
+    const clips: unknown[] = []
+    for (let element = lastAnchor.parentElement; element && element !== document.body; element = element.parentElement) {
+      const style = getComputedStyle(element)
+      if (/(auto|scroll|hidden|clip)/.test(style.overflowX + style.overflowY)) {
+        clips.push({ tag: element.tagName, overflow: `${style.overflowX}/${style.overflowY}`, rect: rect(element) })
+      }
+    }
+    geometryLog.push({
+      event: 'popover-closed',
+      time: Math.round(performance.now()),
+      anchorConnected: lastAnchor.isConnected,
+      anchorFocused: document.activeElement === lastAnchor,
+      anchor: rect(lastAnchor),
+      clips,
+      inner: [window.innerWidth, window.innerHeight],
+      visual: [window.visualViewport?.offsetTop, window.visualViewport?.height],
+    })
+  }
+  popoverOpen = open
+}).observe(document.body, { childList: true, subtree: true })
+
 window.__repro = {
   setTime: (seconds) => { controller.time = seconds },
   sentenceStart: (index) => index * 2 + 0.5,
