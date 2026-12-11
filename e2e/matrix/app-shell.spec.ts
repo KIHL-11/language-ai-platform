@@ -45,6 +45,8 @@ test('records engine capabilities for scroll and viewport handling', async ({ pa
     viewport: { width: window.innerWidth, height: window.innerHeight },
   }))
   test.info().annotations.push({ type: 'capabilities', description: JSON.stringify({ browserName, ...caps }) })
+  // Printed so the snapshot is readable in the CI job log without downloading artifacts.
+  console.log(`[matrix-capabilities] ${test.info().project.name} ${JSON.stringify({ browserName, ...caps })}`)
   await test.info().attach('capabilities.json', { body: JSON.stringify({ browserName, ...caps }, null, 2), contentType: 'application/json' })
   // Hard requirements for the current popover implementation on every supported engine.
   expect(caps.visualViewport).toBe(true)
