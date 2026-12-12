@@ -51,7 +51,9 @@ healthy() {
 
 log "activating $(basename "$new") (previous: ${previous:+$(basename "$previous")})"
 switch_to "$new"
-restart_service
+# A failed restart (e.g. the unit refuses to start) must still reach the
+# rollback below; under set -e it would otherwise exit with current on $new.
+restart_service || log "restart failed for $(basename "$new")"
 if healthy; then
   ln -sfn "${previous:-$new}" "$root/previous.next" && mv -T "$root/previous.next" "$root/previous"
   log "ACTIVE $(basename "$new")"
@@ -63,6 +65,6 @@ if [ -z "$previous" ] || [ "$previous" = "$new" ]; then
   log "no previous release to roll back to"; exit 1
 fi
 switch_to "$previous"
-restart_service
+restart_service || log "restart failed for $(basename "$previous")"
 if healthy; then log "ROLLED BACK to $(basename "$previous")"; else log "ROLLBACK ALSO UNHEALTHY: page the operator"; fi
 exit 1

@@ -17,7 +17,8 @@ expect_refused() { local n="$1" pat="$2"; shift 2
   elif grep -qE "$pat" "$work/err"; then ok "$n"
   else bad "$n: refused for another reason: $(tail -1 "$work/err")"; fi; }
 
-id lap >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin lap
+# Same account as cloud-init and validate-deployment.sh (home /var/lib/language-ai).
+id lap >/dev/null 2>&1 || useradd --system --home-dir /var/lib/language-ai --no-create-home --shell /usr/sbin/nologin lap
 work="$(mktemp -d)"; chmod 0755 "$work"
 loops=()
 cleanup() {

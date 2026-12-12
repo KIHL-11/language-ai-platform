@@ -17,7 +17,7 @@
 # Writes /etc/language-ai/media.env (expected device + filesystem UUID) for
 # lap-check-media, and an fstab line with nofail (the instance still boots for
 # diagnosis; language-ai.service then refuses to start: RequiresMountsFor and
-# ExecStartPre=lap-check-media).
+# language-ai-media-check.service).
 set -euo pipefail
 dev="${1:?usage: lap-prepare-media <device> <staging|production>}"
 env="${2:?usage: lap-prepare-media <device> <staging|production>}"

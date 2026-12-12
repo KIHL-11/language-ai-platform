@@ -1,0 +1,18 @@
+[Unit]
+Description=Language AI: verify the media volume before the app starts (DEP-03, fail-closed)
+# A separate unit because language-ai.service has PrivateDevices=true, which
+# also sets a cgroup device policy for the whole unit: even an ExecStartPre=+
+# command cannot open the block device there, so blkid -p read no UUID and the
+# check always failed. This unit keeps device access and nothing else.
+RequiresMountsFor=/srv/media
+Before=language-ai.service
+
+[Service]
+# No RemainAfterExit: the unit goes inactive after each run, so every start and
+# every automatic restart of language-ai.service (Requires=) runs the check again.
+Type=oneshot
+ExecStart=/opt/language-ai/current/deploy/host/bin/lap-check-media
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateNetwork=true

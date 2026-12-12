@@ -134,7 +134,7 @@ staging 不使用时可以停止 EC2 和 RDS（RDS 最多停 7 天后会自动�
   - 拒绝以下情况，**永不格式化**：其他文件系统、非 `lapmedia` 标签、其他环境的卷（标记 `.lap-media`）、与记录不符的 UUID、在已有媒体的主机上出现的空白卷；
   - 快照恢复出的卷 UUID 不变、设备名会变，这种情况可以接受；
   - 挂载前的空目录 `/srv/media` 为 root:root 0000，服务用户无法写入根盘。
-- `lap-check-media`：检查挂载点、设备、ext4、`lapmedia` 标签、UUID、读写挂载和环境标记。由以下三处调用：`language-ai.service` 的 `ExecStartPre`（加上 `RequiresMountsFor=/srv/media`）、`lap-activate`（切换前）和 `lap-healthcheck`（卷缺失或错误时健康检查失败）。
+- `lap-check-media`：检查挂载点、设备、ext4、`lapmedia` 标签、UUID、读写挂载和环境标记。由以下三处调用：`language-ai-media-check.service`（`language-ai.service` 通过 `Requires=`/`After=` 在每次启动和自动重启前运行它，加上 `RequiresMountsFor=/srv/media`；它是独立 root oneshot，因为 `PrivateDevices=true` 的 cgroup 设备策略会让同一 unit 内的 `ExecStartPre=+` 也无法读取块设备）、`lap-activate`（切换前）和 `lap-healthcheck`（卷缺失或错误时健康检查失败）。
 - **不要手动执行 `mkfs`**。更换或恢复卷时，挂上卷后运行 `lap-prepare-media`。如果确实需要一块全新的空卷（例如有意放弃旧媒体），需要 Owner 批准，先删除 `/etc/language-ai/media.env` 再准备。
 - 验证（CI，两种架构，真实 systemd + loop 设备上的 ext4）：`test-media-volume.sh` 覆盖 31 个场景；`validate-deployment.sh systemd` 覆盖卸载、设备缺失、错误卷、重新挂回原卷，以及依赖链冷启动（模拟重启）。**真实 EC2 重启和 nvme 设备名 UNVERIFIED**，在 staging 首次部署时验证。
 

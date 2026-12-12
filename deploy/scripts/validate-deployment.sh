@@ -134,7 +134,7 @@ cat > "$work/restart-direct" <<'SH'
 pkill -f "uvicorn app:app --host 127.0.0.1 --port 8000" || true
 for i in $(seq 1 20); do pgrep -f "uvicorn app:app --host 127.0.0.1 --port 8000" >/dev/null || break; sleep 1; done
 [ "${1:-}" = stop ] && exit 0
-# Emulate the unit's ExecStartPre (DEP-03): never start on a missing or wrong media volume.
+# Emulate language-ai-media-check.service (DEP-03): never start on a missing or wrong media volume.
 /opt/language-ai/current/deploy/host/bin/lap-check-media || exit 1
 # Emulate the unit's BindPaths (state directories over the read-only release).
 for d in storage media; do
@@ -161,8 +161,9 @@ if [ "$mode" = systemd ]; then
   install -d /etc/systemd/system/language-ai-secrets.service.d
   printf '[Service]\nEnvironment=LAP_SECRETS_JSON=%s\n' "$work/secrets.json" > /etc/systemd/system/language-ai-secrets.service.d/validate.conf
   systemctl daemon-reload
+  check "language-ai.service requires the media check unit on every start" bash -c "systemctl show -p Requires --value language-ai | grep -qw language-ai-media-check.service && systemctl show -p After --value language-ai | grep -qw language-ai-media-check.service && [ \"\$(systemctl show -p RemainAfterExit --value language-ai-media-check)\" = no ]"
   check "language-ai.service requires the /srv/media mount unit" bash -c "systemctl show -p Requires --value language-ai | grep -qw srv-media.mount && systemctl show -p After --value language-ai | grep -qw srv-media.mount"
-  check "systemd units verify" systemd-analyze verify /etc/systemd/system/language-ai.service /etc/systemd/system/language-ai-secrets.service /etc/systemd/system/language-ai-healthcheck.service /etc/systemd/system/language-ai-healthcheck.timer /etc/systemd/system/language-ai-backup-check.service /etc/systemd/system/language-ai-backup-check.timer
+  check "systemd units verify" systemd-analyze verify /etc/systemd/system/language-ai.service /etc/systemd/system/language-ai-secrets.service /etc/systemd/system/language-ai-media-check.service /etc/systemd/system/language-ai-healthcheck.service /etc/systemd/system/language-ai-healthcheck.timer /etc/systemd/system/language-ai-backup-check.service /etc/systemd/system/language-ai-backup-check.timer
   systemctl restart language-ai-secrets.service caddy
   systemctl restart language-ai
   if ! systemctl is-active -q language-ai; then   # diagnostics for the first start only
@@ -170,7 +171,7 @@ if [ "$mode" = systemd ]; then
     systemctl show -p EnvironmentFiles -p RequiresMountsFor -p Requires language-ai | sed 's/^/DIAG  /'
     for f in /opt/language-ai/current/deploy/host/env/common.env /etc/language-ai/app.env /run/language-ai/secrets.env; do ls -l "$f" 2>&1 | sed 's/^/DIAG  /'; done
     ls -ld /opt/language-ai/current /run/language-ai 2>&1 | sed 's/^/DIAG  /'
-    journalctl -u language-ai -u srv-media.mount --no-pager -n 25 2>&1 | sed 's/^/DIAG  /'
+    journalctl -u language-ai -u language-ai-media-check -u srv-media.mount --no-pager -n 25 2>&1 | sed 's/^/DIAG  /'
   fi
   export LAP_CA_FILE=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 else
@@ -243,6 +244,22 @@ check "current points to the previous release again" bash -c "[ \"\$(readlink -f
 check "healthy after rollback" wait_healthy
 me3=$(curl_s -b "$jar" "$origin/api/account/me")
 check "session still valid after rollback" grep -q '"user_id"' <<<"$me3"
+# A release whose restart itself fails (unit refuses to start) is rolled back too.
+cat > "$work/restart-fails-off-rel" <<SH
+#!/usr/bin/env bash
+if [ "\$(readlink -f /opt/language-ai/current)" != '$rel' ]; then
+  if [ "$mode" = systemd ]; then systemctl stop language-ai; else '$work/restart-direct' stop; fi
+  exit 1
+fi
+if [ "$mode" = systemd ]; then systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; else '$work/restart-direct'; fi
+SH
+chmod +x "$work/restart-fails-off-rel"
+LAP_RESTART_CMD="$work/restart-fails-off-rel" LAP_HEALTH_TIMEOUT=10 "$rel/deploy/host/bin/lap-activate" "$broken" > "$logdir/activate-restartfail.log" 2>&1
+rc=$?
+sed 's/^/  activate| /' "$logdir/activate-restartfail.log"
+check "failed restart is not reported active (exit $rc)" test "$rc" != 0
+check "failed restart is rolled back to the previous release" bash -c "grep -q 'ROLLED BACK to $sha' '$logdir/activate-restartfail.log' && [ \"\$(readlink -f /opt/language-ai/current)\" = '$rel' ]"
+check "healthy after the failed-restart rollback" wait_healthy
 rm -rf "$tampered" "$broken"
 
 # -------------------------------------------------------- media volume (DEP-03)

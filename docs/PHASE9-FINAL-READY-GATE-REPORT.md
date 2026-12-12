@@ -47,7 +47,7 @@ main 始终保持 `5bb2614`。合并 API 只在预期会被拒绝的状态下调
   - 空挂载点为 root:root 0000；
   - 写入 `/etc/language-ai/media.env`。
 - `deploy/host/bin/lap-check-media`：检查挂载点、设备、ext4/`lapmedia`/UUID、读写挂载和环境标记。调用方：
-  - `language-ai.service` 的 `ExecStartPre=+`，另加 `RequiresMountsFor=/srv/media`；
+  - `language-ai-media-check.service`（独立 root oneshot，`language-ai.service` 以 `Requires=`/`After=` 依赖它，每次启动重新运行），另加 `RequiresMountsFor=/srv/media`；
   - `lap-activate`（切换前，拒绝时 current 不变）；
   - `lap-healthcheck`（新增检查项）。
 
