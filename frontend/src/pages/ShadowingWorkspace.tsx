@@ -149,7 +149,7 @@ export default function ShadowingWorkspace({
     {error && <p role="alert" className="mt-3 text-[#8f1d14]">{error}</p>}
 
     <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_1fr]">
-      <section className="border-y border-[#ccd6d1] bg-white p-5" aria-label="Reference and recording">
+      <section className="min-w-0 wrap-anywhere border-y border-[#ccd6d1] bg-white p-5" aria-label="Reference and recording">
         <h2 className="text-lg font-semibold">Reference</h2>
         <p className="mt-4 text-xl font-medium">{sentence.text}</p>
         <p className="mt-2 text-[#66726e]">{sentence.translation}</p>
@@ -172,7 +172,7 @@ export default function ShadowingWorkspace({
         </div>
       </section>
 
-      <section className="border-y border-[#ccd6d1] bg-white p-5" aria-label="Shadowing result">
+      <section className="min-w-0 wrap-anywhere border-y border-[#ccd6d1] bg-white p-5" aria-label="Shadowing result">
         <h2 className="text-lg font-semibold">{result ? 'Attempt result' : sentenceProgress?.last_metrics ? 'Last attempt' : 'Practice result'}</h2>
         {!shownMetrics && <p className="mt-4 text-[#66726e]">Complete a sync attempt to see local transcript and timing evidence.</p>}
         {shownMetrics && <>
@@ -207,6 +207,6 @@ export default function ShadowingWorkspace({
       <button type="button" disabled={active || index === 0} onClick={() => select(index - 1)} className="h-10 border border-[#aebcb6] px-4 disabled:opacity-50">Previous sentence</button>
       <button type="button" disabled={active || index === sentences.length - 1} onClick={() => select(index + 1)} className="h-10 border border-[#aebcb6] px-4 disabled:opacity-50">Next sentence</button>
     </div>
-    <ol className="mt-6 grid gap-2 sm:grid-cols-2">{sentences.map((value, sentenceIndex) => <li key={value.id}><button type="button" disabled={active} aria-current={sentenceIndex === index ? 'true' : undefined} onClick={() => select(sentenceIndex)} className="w-full border-l-4 border-transparent bg-white p-3 text-left aria-[current=true]:border-[#176b5b] aria-[current=true]:bg-[#e8f1ed]">{sentenceIndex + 1}. {value.text}</button></li>)}</ol>
+    <ol className="mt-6 grid gap-2 sm:grid-cols-2">{sentences.map((value, sentenceIndex) => <li key={value.id} className="min-w-0"><button type="button" disabled={active} aria-current={sentenceIndex === index ? 'true' : undefined} onClick={() => select(sentenceIndex)} className="w-full wrap-anywhere border-l-4 border-transparent bg-white p-3 text-left aria-[current=true]:border-[#176b5b] aria-[current=true]:bg-[#e8f1ed]">{sentenceIndex + 1}. {value.text}</button></li>)}</ol>
   </main>
 }

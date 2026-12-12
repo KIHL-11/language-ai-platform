@@ -389,7 +389,7 @@ export default function ListeningWorkspace({
             {loopError && <p role="alert" className="mt-2 text-sm text-[#8f1d14]">{loopError}</p>}
           </div>
 
-          <div className="mt-5 border-y border-[#ccd6d1] bg-white p-5">
+          <div className="mt-5 wrap-anywhere border-y border-[#ccd6d1] bg-white p-5">
             <p className="text-xs font-semibold tracking-wider text-[#66726e]">CURRENT SENTENCE {String(currentIndex + 1).padStart(2, '0')} / {String(sentences.length).padStart(2, '0')}</p>
             {currentSentence ? <>
               <p className={`mt-3 text-xl font-medium ${hideText || !sourceVisible ? 'select-none text-transparent [text-shadow:0_0_10px_#80908a]' : ''}`}>{hideText || !sourceVisible ? 'Source text hidden' : <ClickableText text={currentSentence.text} sentence={currentSentence.text} language={item.lesson.source_language} libraryItemId={item.id} sentenceId={currentSentence.id} learnerId={learnerId} onLookup={openDictionary} />}</p>
@@ -420,7 +420,7 @@ export default function ListeningWorkspace({
             {!candidateError && sentenceCandidates.length === 0 && <p className="mt-3 text-sm text-[#66726e]">No recommended or review candidates for this sentence.</p>}
             {(['word', 'chunk'] as const).map((kind) => {
               const values = sentenceCandidates.filter((candidate) => candidate.kind === kind)
-              return values.length > 0 && <div key={kind} className="mt-4"><h3 className="text-sm font-semibold">{kind === 'word' ? 'Words' : 'Chunks'}</h3><ul className="mt-2 space-y-2">{values.map((candidate) => <li key={candidate.candidate_id} className="flex items-center justify-between gap-3 border-t border-[#dfe7e3] pt-2"><span><strong>{candidate.text}</strong> · {candidate.meaning || 'Meaning unavailable'} <small>({candidate.quality})</small></span>{candidate.already_saved ? <span className="text-sm text-[#176b5b]">Saved</span> : <button type="button" disabled={savingCandidate === candidate.candidate_id} onClick={() => void saveCandidate(candidate)} className="h-8 border border-[#176b5b] px-3">Save</button>}</li>)}</ul></div>
+              return values.length > 0 && <div key={kind} className="mt-4"><h3 className="text-sm font-semibold">{kind === 'word' ? 'Words' : 'Chunks'}</h3><ul className="mt-2 space-y-2">{values.map((candidate) => <li key={candidate.candidate_id} className="flex items-center justify-between gap-3 border-t border-[#dfe7e3] pt-2"><span className="min-w-0 wrap-anywhere"><strong>{candidate.text}</strong> · {candidate.meaning || 'Meaning unavailable'} <small>({candidate.quality})</small></span>{candidate.already_saved ? <span className="shrink-0 text-sm text-[#176b5b]">Saved</span> : <button type="button" disabled={savingCandidate === candidate.candidate_id} onClick={() => void saveCandidate(candidate)} className="h-8 shrink-0 border border-[#176b5b] px-3">Save</button>}</li>)}</ul></div>
             })}
           </section>
         </section>
@@ -430,7 +430,7 @@ export default function ListeningWorkspace({
             <h2 id="synchronized-transcript-title" className="text-xl font-semibold">Synchronized transcript</h2>
             <button type="button" aria-pressed={autoFollow} onClick={() => setAutoFollow((value) => !value)} className="h-9 border border-[#aebcb6] px-3">Auto-follow {autoFollow ? 'ON' : 'OFF'}</button>
           </div>
-          <ol className="mt-4 max-h-[75vh] space-y-2 overflow-y-auto pr-2">
+          <ol className="mt-4 max-h-[75vh] space-y-2 overflow-y-auto pr-2 wrap-anywhere">
             {sentences.map((sentence, index) => {
               const active = index === currentIndex
               return <li ref={(element) => { if (element) transcriptRows.current.set(sentence.id, element); else transcriptRows.current.delete(sentence.id) }} key={sentence.id} aria-current={active ? 'true' : undefined} className="w-full border-l-4 border-transparent bg-white p-4 text-left aria-[current=true]:border-[#176b5b] aria-[current=true]:bg-[#e8f1ed]">
