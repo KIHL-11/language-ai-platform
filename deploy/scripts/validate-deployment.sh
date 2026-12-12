@@ -165,6 +165,13 @@ if [ "$mode" = systemd ]; then
   check "systemd units verify" systemd-analyze verify /etc/systemd/system/language-ai.service /etc/systemd/system/language-ai-secrets.service /etc/systemd/system/language-ai-healthcheck.service /etc/systemd/system/language-ai-healthcheck.timer /etc/systemd/system/language-ai-backup-check.service /etc/systemd/system/language-ai-backup-check.timer
   systemctl restart language-ai-secrets.service caddy
   systemctl restart language-ai
+  if ! systemctl is-active -q language-ai; then   # diagnostics for the first start only
+    echo "DIAG  language-ai did not start; environment files and first journal lines:"
+    systemctl show -p EnvironmentFiles -p RequiresMountsFor -p Requires language-ai | sed 's/^/DIAG  /'
+    for f in /opt/language-ai/current/deploy/host/env/common.env /etc/language-ai/app.env /run/language-ai/secrets.env; do ls -l "$f" 2>&1 | sed 's/^/DIAG  /'; done
+    ls -ld /opt/language-ai/current /run/language-ai 2>&1 | sed 's/^/DIAG  /'
+    journalctl -u language-ai -u srv-media.mount --no-pager -n 25 2>&1 | sed 's/^/DIAG  /'
+  fi
   export LAP_CA_FILE=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 else
   XDG_DATA_HOME=/var/lib/caddy-validate XDG_CONFIG_HOME=/var/lib/caddy-validate-config \

@@ -153,3 +153,5 @@ jobs:
         run: |
           sudo systemctl --no-pager status language-ai language-ai-secrets caddy || true
           sudo journalctl -u language-ai -u language-ai-secrets -u caddy --no-pager -n 300 || true
+          sudo journalctl -u language-ai --no-pager | head -40 || true
+          sudo systemctl show -p EnvironmentFiles language-ai || true
