@@ -12,7 +12,8 @@ Before=language-ai.service
 # every automatic restart of language-ai.service (Requires=) runs the check again.
 Type=oneshot
 ExecStart=/opt/language-ai/current/deploy/host/bin/lap-check-media
+# No mount namespacing (ProtectSystem=, ProtectHome=, PrivateTmp=): the check
+# must see the host's real mount table - under ProtectSystem=strict every mount,
+# /srv/media included, appears read-only and the read-write check fails.
 NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
 PrivateNetwork=true
