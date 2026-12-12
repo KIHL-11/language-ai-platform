@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   type SyntheticEvent,
@@ -15,7 +16,12 @@ import {
   saveContextualWord,
   updateStudyItem,
 } from '../api/studyBank'
-import { calculateDictionaryPopoverPosition, type DictionaryPopoverPosition } from '../dictionary/popoverPosition'
+import { isAnchorVisible, observeScrollLifecycle, revealAnchorAboveSheet } from '../dictionary/anchorTracking'
+import {
+  calculateDictionaryPopoverPosition,
+  currentVisibleViewport,
+  type DictionaryPopoverPosition,
+} from '../dictionary/popoverPosition'
 import type { DictionaryLookup, DictionaryPronunciation, DictionarySelection } from '../types/dictionary'
 import type { StudyItem } from '../types/studyBank'
 
@@ -25,6 +31,8 @@ interface DictionaryPanelProps {
   anchor: HTMLElement
   onClose: () => void
   onStudyItemSaved?: (item: StudyItem) => void
+  /** Reports 'sheet' while the mobile bottom sheet is shown, so the host can pause auto-scrolling. */
+  onPlacementChange?: (placement: DictionaryPopoverPosition['placement']) => void
 }
 
 type SaveState = 'checking' | 'unsaved' | 'saving' | 'saved' | 'previously-saved' |
@@ -48,13 +56,33 @@ function Explanation({ value }: { value: DictionaryLookup['explanations']['monol
   </>
 }
 
+// Resize events arrive continuously while rotating or dragging; act once they stop.
+const RESIZE_SETTLE_MS = 150
+
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+
+function samePosition(a: DictionaryPopoverPosition, b: DictionaryPopoverPosition) {
+  if (a.placement !== b.placement) return false
+  const keys = new Set([...Object.keys(a.style), ...Object.keys(b.style)]) as Set<keyof typeof a.style>
+  for (const key of keys) {
+    if (a.style[key] !== b.style[key]) return false
+  }
+  return true
+}
+
+function SentenceWithWord({ sentence, word }: { sentence: string; word: string }) {
+  const index = sentence.indexOf(word)
+  if (index < 0) return <>{sentence}</>
+  return <>{sentence.slice(0, index)}<mark className="bg-[#e2eee9] font-semibold">{word}</mark>{sentence.slice(index + word.length)}</>
+}
+
 function levelLabels(language: 'en' | 'de') {
   return language === 'de'
     ? ['01 Deutsch → Deutsch', '02 Deutsch → English', '03 Deutsch → 中文']
     : ['01 English → English', '02 English → Deutsch', '03 English → 中文']
 }
 
-function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }: DictionaryPanelProps) {
+function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved, onPlacementChange }: DictionaryPanelProps) {
   const [entry, setEntry] = useState<DictionaryLookup | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [playing, setPlaying] = useState<string | null>(null)
@@ -65,7 +93,20 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
   const [saveState, setSaveState] = useState<SaveState>('checking')
   const [studyItem, setStudyItem] = useState<StudyItem | null>(null)
   const [position, setPosition] = useState<DictionaryPopoverPosition>(() =>
-    calculateDictionaryPopoverPosition(anchor.getBoundingClientRect(), 0, window.innerWidth, window.innerHeight))
+    calculateDictionaryPopoverPosition(
+      anchor.getBoundingClientRect(), 0, window.innerWidth, window.innerHeight, currentVisibleViewport(),
+    ))
+  const [anchorHidden, setAnchorHidden] = useState(false)
+  const [contextFallback, setContextFallback] = useState(false)
+  // Scroll state shared by the tracking effect and the sheet reveal.
+  const scrollingRef = useRef(false)
+  const userScrolledRef = useRef(false)
+  // True while the viewport is being resized (rotation, keyboard, window drag): like scrolling,
+  // an out-of-view word only hides the popover until the geometry has settled.
+  const resizingRef = useRef(false)
+  const hiddenRef = useRef(false)
+  const focusInsideBeforeHideRef = useRef(false)
+  const [layoutVersion, bumpLayoutVersion] = useReducer((value: number) => value + 1, 0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const moreControllerRef = useRef<AbortController | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
@@ -124,33 +165,144 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
     }
   }, [])
 
+  // Anchor tracking: the popover follows its word through scrolling (user or programmatic,
+  // e.g. Listening auto-follow), resizes and visual-viewport changes. While a scroll is in
+  // progress and the word is out of view the popover is hidden; once scrolling settles
+  // (scrollend, or a short fallback where unsupported) it closes if the word is still out of view.
   useLayoutEffect(() => {
-    const updatePosition = () => {
+    let frame: number | null = null
+    let opening = true
+    const update = () => {
+      frame = null
       if (!anchor.isConnected) {
         onClose()
         return
       }
-      setPosition(calculateDictionaryPopoverPosition(
+      const visible = currentVisibleViewport()
+      let anchorVisible = isAnchorVisible(anchor, visible)
+      if (opening && !anchorVisible) {
+        // A word tapped while partly clipped (edge of the transcript list): reveal it minimally
+        // instead of treating it as "scrolled out of view".
+        anchor.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+        anchorVisible = isAnchorVisible(anchor, visible)
+      }
+      opening = false
+      if (!anchorVisible && !scrollingRef.current && !resizingRef.current) {
+        closeAndRestoreFocus()
+        return
+      }
+      if (!anchorVisible && !hiddenRef.current) {
+        // visibility:hidden drops focus to <body> in Chromium/Firefox; remember to restore it.
+        focusInsideBeforeHideRef.current = Boolean(panelRef.current?.contains(document.activeElement))
+      }
+      hiddenRef.current = !anchorVisible
+      setAnchorHidden(!anchorVisible)
+      const next = calculateDictionaryPopoverPosition(
         anchor.getBoundingClientRect(),
-        panelRef.current?.getBoundingClientRect().height ?? 0,
+        panelRef.current?.scrollHeight ?? 0,
         window.innerWidth,
         window.innerHeight,
-      ))
+        visible,
+      )
+      setPosition((previous) => samePosition(previous, next) ? previous : next)
+      if (next.placement === 'sheet' && !scrollingRef.current && !resizingRef.current && !userScrolledRef.current) {
+        bumpLayoutVersion()
+      }
     }
-    updatePosition()
-    window.addEventListener('resize', updatePosition)
-    const resizeObserver = typeof ResizeObserver === 'undefined' || !panelRef.current
-      ? null
-      : new ResizeObserver(updatePosition)
+    const schedule = () => {
+      if (frame !== null) return
+      if (typeof window.requestAnimationFrame !== 'function') update()
+      else frame = window.requestAnimationFrame(update)
+    }
+    // A new viewport geometry (rotation, soft keyboard, window resize) re-enables the sheet reveal.
+    let resizeTimer: number | undefined
+    const viewportChanged = () => {
+      userScrolledRef.current = false
+      resizingRef.current = true
+      schedule()
+      window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(() => {
+        resizingRef.current = false
+        update()
+      }, RESIZE_SETTLE_MS)
+    }
+    // User-initiated scrolling takes priority: after it, the sheet never scrolls the page on its own.
+    const userScrolled = (event: Event) => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
+      if (event instanceof KeyboardEvent && !SCROLL_KEYS.has(event.key)) return
+      userScrolledRef.current = true
+    }
+    update()
+    window.addEventListener('resize', viewportChanged)
+    const visualViewport = window.visualViewport
+    visualViewport?.addEventListener('resize', viewportChanged)
+    document.addEventListener('wheel', userScrolled, { capture: true, passive: true })
+    document.addEventListener('touchmove', userScrolled, { capture: true, passive: true })
+    document.addEventListener('keydown', userScrolled, { capture: true })
+    visualViewport?.addEventListener('scroll', schedule)
+    const stopScrollObservation = observeScrollLifecycle({
+      ignore: (target) => target instanceof Node && Boolean(panelRef.current?.contains(target)),
+      onScroll: () => {
+        scrollingRef.current = true
+        schedule()
+      },
+      onSettled: () => {
+        scrollingRef.current = false
+        if (frame !== null) window.cancelAnimationFrame?.(frame)
+        update()
+      },
+    })
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
     if (panelRef.current) resizeObserver?.observe(panelRef.current)
-    const mutationObserver = new MutationObserver(updatePosition)
+    resizeObserver?.observe(anchor)
+    // Detects anchor removal and layout shifts from re-renders; coalesced to one update per frame.
+    const mutationObserver = new MutationObserver(schedule)
     mutationObserver.observe(document.body, { childList: true, subtree: true })
     return () => {
-      window.removeEventListener('resize', updatePosition)
+      if (frame !== null) window.cancelAnimationFrame?.(frame)
+      window.clearTimeout(resizeTimer)
+      resizingRef.current = false
+      window.removeEventListener('resize', viewportChanged)
+      visualViewport?.removeEventListener('resize', viewportChanged)
+      document.removeEventListener('wheel', userScrolled, { capture: true })
+      document.removeEventListener('touchmove', userScrolled, { capture: true })
+      document.removeEventListener('keydown', userScrolled, { capture: true })
+      visualViewport?.removeEventListener('scroll', schedule)
+      stopScrollObservation()
       resizeObserver?.disconnect()
       mutationObserver.disconnect()
     }
-  }, [anchor, onClose])
+  }, [anchor, onClose, closeAndRestoreFocus])
+
+  // When the popover reappears after its word scrolled back into view, give focus back to it if
+  // it was inside before hiding and the browser moved it to <body> meanwhile (T6-F1).
+  useLayoutEffect(() => {
+    if (anchorHidden || !focusInsideBeforeHideRef.current) return
+    focusInsideBeforeHideRef.current = false
+    const active = document.activeElement
+    if (!active || active === document.body) closeRef.current?.focus({ preventScroll: true })
+  }, [anchorHidden])
+
+  useLayoutEffect(() => {
+    onPlacementChange?.(position.placement)
+  }, [onPlacementChange, position.placement])
+
+  // Mobile sheet: after every committed layout (content loaded, keyboard, rotation), make sure the
+  // tapped word is visible above the sheet with the smallest scroll; no-op when already visible,
+  // while any scroll is in progress, or after the user has scrolled.
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    if (position.placement !== 'sheet' || !panel || !anchor.isConnected) {
+      setContextFallback(false)
+      return
+    }
+    if (scrollingRef.current || resizingRef.current || userScrolledRef.current) return
+    // The word's sentence is its ClickableText container.
+    const result = revealAnchorAboveSheet(
+      anchor, panel.getBoundingClientRect().top, currentVisibleViewport(), anchor.parentElement,
+    )
+    setContextFallback(result === 'fallback')
+  }, [anchor, position, layoutVersion])
 
   useEffect(() => {
     const closeFromKeyboard = (event: KeyboardEvent) => {
@@ -164,18 +316,11 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
       if (panelRef.current?.contains(target) || anchor.contains(target)) return
       closeAndRestoreFocus()
     }
-    const closeFromScroll = (event: Event) => {
-      const target = event.target
-      if (target instanceof Node && panelRef.current?.contains(target)) return
-      closeAndRestoreFocus()
-    }
     document.addEventListener('keydown', closeFromKeyboard)
     document.addEventListener('pointerdown', closeFromOutside)
-    document.addEventListener('scroll', closeFromScroll, true)
     return () => {
       document.removeEventListener('keydown', closeFromKeyboard)
       document.removeEventListener('pointerdown', closeFromOutside)
-      document.removeEventListener('scroll', closeFromScroll, true)
     }
   }, [anchor, closeAndRestoreFocus])
 
@@ -298,7 +443,9 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
     aria-labelledby={headingId}
     aria-label="Contextual dictionary"
     data-placement={position.placement}
-    style={position.style}
+    data-anchor-hidden={anchorHidden ? 'true' : undefined}
+    data-context-fallback={contextFallback ? 'true' : undefined}
+    style={anchorHidden ? { ...position.style, visibility: 'hidden' } : position.style}
     className="z-[100] overflow-y-auto rounded-xl border border-[#8fa69d] bg-white p-4 shadow-[0_16px_48px_rgba(23,33,31,0.22)]"
   >
     <div className="flex items-start justify-between gap-3">
@@ -309,6 +456,10 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
       </div>
       <button ref={closeRef} type="button" onClick={closeAndRestoreFocus} aria-label="Close dictionary" className="h-8 shrink-0 rounded-md border border-[#aebcb6] px-2 text-xs">Close</button>
     </div>
+
+    {contextFallback && <p aria-label="Source sentence" className="mt-2 rounded-md bg-[#f2f6f4] px-3 py-2 text-sm leading-5">
+      <SentenceWithWord sentence={selection.sentence} word={selection.word} />
+    </p>}
 
     {!entry && !error && <p role="status" className="mt-3 text-sm">Looking up {selection.word}…</p>}
     {error && <p role="alert" className="mt-3 text-sm text-[#8f1d14]">{error}</p>}
