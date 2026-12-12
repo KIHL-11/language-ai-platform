@@ -254,8 +254,9 @@ fi
 if [ "$mode" = systemd ]; then systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; else '$work/restart-direct'; fi
 SH
 chmod +x "$work/restart-fails-off-rel"
-# The timeout also bounds the rollback's health check, so it must cover an app boot.
-LAP_RESTART_CMD="$work/restart-fails-off-rel" LAP_HEALTH_TIMEOUT=40 "$rel/deploy/host/bin/lap-activate" "$broken" > "$logdir/activate-restartfail.log" 2>&1
+# Same settings as the broken-release case: the timeout and DSN also apply to the
+# rollback's health check (--full, incl. runtime preflight).
+LAP_RESTART_CMD="$work/restart-fails-off-rel" LAP_HEALTH_TIMEOUT=40 CLOUD_STORAGE_DATABASE_URL="$runtime_dsn" "$rel/deploy/host/bin/lap-activate" "$broken" > "$logdir/activate-restartfail.log" 2>&1
 rc=$?
 sed 's/^/  activate| /' "$logdir/activate-restartfail.log"
 check "failed restart is not reported active (exit $rc)" test "$rc" != 0
