@@ -3,7 +3,7 @@
 - PR：#106（**保持 Draft，未合并**）
 - 分支：`claude/phase9-deployment-engineering`
 - 基线：main `5bb2614`，评审基线 `a6d9fdd`
-- 代码 HEAD（CI 验证对象）：`0f249bf`（之后只加本报告和 CI 结果，均为 docs-only 提交）
+- 最终代码 HEAD（CI 验证对象）：`d8a4a28`（Phase 9.1 修复后；之后只有本报告的 docs-only 提交，CI 完成后才推送）
 - 本轮**没有**：执行 AWS apply、创建付费资源、发送真实邮件、接触真实学习数据、合并任何 PR。
 
 ## 0. 结论
@@ -13,7 +13,8 @@
 | 1. Required Checks 阻断验证 | **完成**：失败的 PR 和过期的 PR 都被阻断；两个测试 PR 已关闭、未合并 |
 | 2. DEP-01 / DEP-02 / DEP-03 | **已修复并有回归测试**；真实 AWS 上的执行效果 **UNVERIFIED**（只能在首次 staging 上核对，清单 17a） |
 | 3. Codex 独立安全复核 | **阻塞，需要 Owner 操作**：Codex 要求先在 chatgpt.com 为本仓库创建 Codex 环境（§3）。Agent 自审**不能**替代 |
-| 4. 最终 HEAD 双架构部署测试和完整 CI | 见 §4 |
+| 4. 最终 HEAD 双架构部署测试和完整 CI | **通过**：`d8a4a28` 上 15/15 个检查成功，含 5 个 Required Checks；x86_64 和 aarch64 的真实 systemd 部署各 63/63（§4） |
+| Phase 9.1 部署失败根因 | **已确认并修复**（§4a）：不是缺少环境文件，而是 `PrivateDevices=true` 的 cgroup 设备策略让 `ExecStartPre=+` 的 `blkid` 读不到媒体卷 UUID |
 | 5. DQ-02 词典兼容性（只读） | **完成盘点**：没有经过验证的真实候选；Mac 上的词典无法访问，标为 UNVERIFIED；合成数据兼容性已验证；staging 导入计划已准备好（§5） |
 | 原生 `security_review` | **null**（未运行，不报告为 PASS） |
 
@@ -137,7 +138,52 @@ main 始终保持 `5bb2614`。合并 API 只在预期会被拒绝的状态下调
 
 ## 4. 最终 HEAD 的 CI
 
-（CI 完成后填写）
+提交 `d8a4a28c287c946be326915cad98c2f6366b6578`（GitHub 签名验证：`verified=true`，`reason=valid`）。CI 运行期间没有推送任何提交。
+
+| 检查 | 结果 |
+|---|---|
+| Required：`collection` | success |
+| Required：`Backend and tenant isolation (merge)` | success |
+| Required：`Frontend regression (merge)` | success |
+| Required：`Browser E2E gate (0009 + 0014)` | success |
+| Required：`Backup, restore and 0014 rollback drill` | success |
+| `Release + deployment (x86_64)` | success：backend 1053 passed / 9 skipped；`test-media-volume` 31/0；`validate-deployment`（systemd）63/0 |
+| `Release + deployment (aarch64)` | success：backend 1053 passed / 9 skipped；`test-media-volume` 31/0；`validate-deployment`（systemd）63/0 |
+| `Terraform validate + Checkov` | success：`terraform test` 9/0（DEP-01、DEP-02）；`test_ses_policy` 18/0；`test_recovery_point` 15 OK；Checkov 178 通过 / 0 失败 / 0 跳过 |
+| 其余（head 变体、chromium 0009/0014、lockfiles、候选解析） | success |
+
+五个 workflow 的运行：Deployment validation 48981090642、Phase 8 cloud foundation 48981090594、Browser E2E gate 48981090713、Chromium E2E 48981090738、backup drill 48981090588（均为 success）。
+
+## 4a. Phase 9.1：部署失败的根因和修复
+
+**现象**（`618a4f9`，两种架构）：`language-ai.service` 从未启动；被截断的 journal 只显示重启循环中的 `Failed to load environment files`。
+
+**诊断**（`9b54e0f`，只输出路径、元数据和存在性，不输出内容）：
+
+- 三个 EnvironmentFile 在首次启动时都存在：`common.env` root:root 0644（release 符号链接解析正常）、`app.env` root:root 0644、`secrets.env` root:lap 0640；`/run/language-ai` root:lap 0750。
+- 首次启动的第一条错误是 `lap-check-media: FAIL: /srv/media filesystem UUID ? is not the recorded … (wrong volume)`。
+- 同一检查在 unit 之外（`lap-activate`）通过：`media ok`。
+
+**根因**：`PrivateDevices=true` 除了命名空间外，还给**整个 unit 的 cgroup** 设置设备策略（`DevicePolicy=closed`）。`ExecStartPre=+` 只取消单个进程的沙箱，取消不了 cgroup 策略，所以 `blkid -p` 打不开块设备，UUID 为空，检查每次都 fail-closed。
+
+**次生问题**：
+
+1. `lap-activate` 在 `set -e` 下，`systemctl restart` 失败会直接退出，跳过回滚，`current` 留在新 release 上。测试随后删除了这个 release，于是出现后续的 `Failed to load environment files`，这就是重启循环里那些消息的来源。环境文件本身没有缺失。
+2. `test-media-volume.sh` 创建的 `lap` 用户的 home 与 cloud-init 不一致（一致性问题，不是根因）。
+
+**修复**（保持 DEP-03 fail-closed，环境文件仍然是必需的）：
+
+- 新增 `language-ai-media-check.service`：root oneshot，不设 `RemainAfterExit`，只运行 `lap-check-media`。`language-ai.service` 通过 `Requires=`/`After=` 依赖它，所以每次启动和每次自动重启前都会重新检查；检查失败时应用以 `dependency` 结果拒绝启动（CI 已验证）。
+- 该 unit 不使用挂载命名空间选项：`ProtectSystem=strict` 会让 `/srv/media` 显示为只读，读写检查因此失败（`da5fa66` 上发现，`7507b24` 修复）。保留 `NoNewPrivileges` 和 `PrivateNetwork`。
+- 应用 unit 的 `PrivateDevices=true` 和全部沙箱保持不变。
+- `lap-activate`：重启失败时记录日志后继续执行健康检查和回滚。新增测试“failed restart is rolled back to the previous release”，两种架构均通过。
+- 测试脚本自身的三个缺陷已修复：回滚的健康超时、`bash -c` 内 `pgrep -f` 匹配到自身、缺少 runtime DSN。
+
+**环境恢复**：上一轮在共享会话文件系统上把 systemd 作为 PID 1 运行，清空了 `/tmp`（包括签名辅助程序）。容器重启后签名恢复。所有提交都是签名提交，GitHub 验证结果为 `verified`。
+
+- 因为重启发生在指令之前，所以“重启前导出补丁”的顺序无法执行。
+- 重启后导出了补丁和 SHA-256，扫描无密钥，并在 `618a4f9` 的干净 worktree 上 `git apply --check` 后得到相同的 diff。
+- 之后的 systemd 测试只在 GitHub 托管的一次性 VM 上运行。
 
 ## 5. DQ-02 词典迁移准备度（只读）
 
@@ -197,10 +243,10 @@ main 始终保持 `5bb2614`。合并 API 只在预期会被拒绝的状态下调
    ```
    @codex review
    @codex security review
-   Delta since a6d9fdd: DEP-01 (iam.tf SES recipients), DEP-02 (lap-recovery-point, monitoring.tf, kms.tf alerts key), DEP-03 (lap-prepare-media, lap-check-media, language-ai.service). Report High/Medium only.
+   Delta since a6d9fdd: DEP-01 (iam.tf SES recipients), DEP-02 (lap-recovery-point, monitoring.tf, kms.tf alerts key), DEP-03 (lap-prepare-media, lap-check-media, language-ai-media-check.service, language-ai.service, lap-activate rollback on failed restart). Final HEAD d8a4a28. Report High/Medium only.
    ```
 
-2. **Owner**：决定 DEP-02 是否改用精确调度；决定 DEP-01 是否改为账户隔离（目前采用 IAM 白名单）。
+2. Owner 已决定（Phase 9.1）：DEP-01 保留 staging IAM 收件人白名单；DEP-02 保留现有 DLM 调度，并依靠恢复点监控。
 3. 首次 staging（需授权）：执行清单 17、17a，记录实测的 RPO/RTO，以及 DEP-01/03 在真实 AWS 上的结果。
 4. DQ-02：Owner 选择数据来源（§5 第 1 步）；在 #49 和 #60 完成评审和真实 Mac 验收之前，保持 Draft。
 5. 测试分支 `test/ruleset-probe-failing` 和 `test/ruleset-probe-stale` 仍然存在，可以由 Owner 授权后删除。
