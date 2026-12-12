@@ -1,0 +1,113 @@
+name: Frontend browser matrix (non-required)
+# Frontend Reliability T2. Runs the e2e/matrix specs on Chromium, Firefox and WebKit
+# (desktop) plus Pixel 7 (Chromium) and iPhone 15 (WebKit) mobile emulation.
+#
+# Deliberately independent of the release gate:
+#   - its own workflow, config (e2e/playwright.matrix.config.ts) and testDir (e2e/matrix),
+#     so the required "collection" count and "Browser E2E gate (0009 + 0014)" are unchanged;
+#   - job names do not match any required check of ruleset main-protection-phase1;
+#   - NOT a required check. Making it required needs an Owner-approved ruleset change.
+# Target: a disposable personal-mode app (FastAPI serving the built frontend) on loopback,
+# AI_MODE=mock, synthetic data only, no secrets, no deployment, no database service.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: frontend-browser-matrix-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    name: Browser matrix (${{ matrix.project }})
+    # Playwright 1.58.2 cannot install browser dependencies on ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: chromium-desktop, browser: chromium }
+          - { project: firefox-desktop, browser: firefox }
+          - { project: webkit-desktop, browser: webkit }
+          - { project: mobile-chromium, browser: chromium }
+          - { project: mobile-webkit, browser: webkit }
+    env:
+      E2E_MATRIX_DISPOSABLE: 'yes'
+      E2E_MATRIX_BASE_URL: http://127.0.0.1:8765/
+      LANGUAGE_AI_DEPLOYMENT_MODE: personal
+      AI_MODE: mock
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install backend, frontend and harness dependencies
+        run: |
+          python -m pip install -r backend/requirements.txt
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          npm --prefix e2e ci --no-audit --no-fund
+      - name: Type-check matrix harness
+        run: frontend/node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --types node --typeRoots frontend/node_modules/@types e2e/playwright.matrix.config.ts e2e/matrix/*.spec.ts
+      - name: Install ${{ matrix.browser }}
+        working-directory: e2e
+        run: npx --no-install playwright install --with-deps ${{ matrix.browser }}
+      - name: Start disposable personal-mode app on loopback
+        working-directory: backend
+        run: |
+          python -m uvicorn app:app --host 127.0.0.1 --port 8765 > "$RUNNER_TEMP/matrix-server.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/matrix-server.pid"
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8765/api/deployment | grep -q '"personal"'; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/matrix-server.log"
+          echo 'Personal-mode app did not become ready'
+          exit 1
+      - name: Run matrix project ${{ matrix.project }}
+        working-directory: e2e
+        run: npx --no-install playwright test --config playwright.matrix.config.ts --project=${{ matrix.project }} --reporter=list,html
+      - name: Upload report and failure traces
+        # Synthetic personal-mode data only: no accounts, cookies or secrets exist in this job.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-matrix-${{ matrix.project }}
+          path: |
+            e2e/playwright-report-matrix/
+            e2e/test-results-matrix/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Print server log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/matrix-server.log" || true
+      - name: Stop app
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/matrix-server.pid" ]; then kill "$(cat "$RUNNER_TEMP/matrix-server.pid")" || true; fi
+
+  summary:
+    name: Browser matrix summary (non-required)
+    needs: matrix
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Report matrix result
+        env:
+          RESULT: ${{ needs.matrix.result }}
+        run: |
+          echo "### Frontend browser matrix: $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          echo "Non-required. Per-project results are in the Browser matrix (<project>) jobs." >> "$GITHUB_STEP_SUMMARY"
+          test "$RESULT" = success
