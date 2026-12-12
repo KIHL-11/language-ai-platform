@@ -1,0 +1,71 @@
+[Unit]
+Description=Language AI Platform (FastAPI, single process)
+Documentation=file:///opt/language-ai/current/deploy/README.md
+After=network-online.target language-ai-secrets.service language-ai-media-check.service
+Wants=network-online.target
+Requires=language-ai-secrets.service language-ai-media-check.service
+# Media volume (DEP-03): never start without the /srv/media mount unit (fstab,
+# written by lap-prepare-media). The mount itself is nofail so the instance
+# still boots for diagnosis, but this unit then fails instead of writing media
+# to the root disk. language-ai-media-check.service (Requires= above, re-run on
+# every start) also verifies the volume's identity; it is a separate unit
+# because PrivateDevices= below denies block-device access to this whole unit.
+RequiresMountsFor=/srv/media
+# Crash-loop guard: at most 10 starts in 5 minutes, then systemd gives up and
+# the health-check timer / alarms surface it.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=exec
+User=lap
+Group=lap
+WorkingDirectory=/opt/language-ai/current/backend
+EnvironmentFile=/opt/language-ai/current/deploy/host/env/common.env
+EnvironmentFile=/etc/language-ai/app.env
+EnvironmentFile=/run/language-ai/secrets.env
+# Single process (Owner decision): the in-process SMTP rate limit is then the
+# global limit. uvicorn listens on loopback only and trusts X-Forwarded-Proto
+# only from the local Caddy (127.0.0.1); the session boundary requires https.
+ExecStart=/opt/language-ai/current/venv/bin/python -m uvicorn app:app \
+    --host 127.0.0.1 --port 8000 --workers 1 \
+    --proxy-headers --forwarded-allow-ips 127.0.0.1 \
+    --no-server-header --timeout-graceful-shutdown 20
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+MemoryMax=3G
+TasksMax=512
+LimitNOFILE=4096
+
+# Hardening: the release directory is read-only; only the media volume and the
+# service state directory are writable.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/srv/media /var/lib/language-ai
+# The backend creates personal-mode stores under backend/storage and
+# backend/media at import time. The release stays read-only and byte-identical;
+# these two directories are bind-mounted from the state directory instead.
+BindPaths=/var/lib/language-ai/storage:/opt/language-ai/current/backend/storage
+BindPaths=/var/lib/language-ai/media:/opt/language-ai/current/backend/media
+
+[Install]
+WantedBy=multi-user.target

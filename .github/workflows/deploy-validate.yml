@@ -1,0 +1,157 @@
+name: Deployment validation (isolated, no AWS)
+# Validates the Phase 9 deployment without any cloud account or credentials:
+#  - IaC: terraform fmt/validate (no backend, no apply), terraform test with a
+#    mocked provider, the SES sender policy evaluated against documented IAM
+#    semantics, and Checkov with the reviewed exceptions in
+#    deploy/terraform/.checkov.yaml;
+#  - lockfiles: deploy/requirements/*.lock.txt are current for backend/requirements.txt;
+#  - per architecture (x86_64 and ARM64): reproducible release build, the heavy
+#    ML stack imports, the full backend suite with the release venv, and the
+#    complete systemd + Caddy + PostgreSQL deployment on a throwaway VM
+#    (deploy/scripts/validate-deployment.sh systemd), including the media volume
+#    fail-closed checks on real ext4 loop devices (deploy/scripts/test-media-volume.sh).
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - 'backend/requirements.txt'
+      - '.github/workflows/deploy-validate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-validate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iac:
+    name: Terraform validate + Checkov
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deploy/terraform
+    env:
+      CHECKPOINT_DISABLE: '1'
+      TF_IN_AUTOMATION: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform validate
+      - name: Terraform tests (mocked provider, plan only - DEP-01 recipient allowlist)
+        run: terraform test
+      - name: SES sender policy behaviour (IAM model, no AWS, no mail - DEP-01)
+        run: python3 ../scripts/test_ses_policy.py terraform
+      - name: Recovery point pairing and alarm logic (synthetic, no AWS - DEP-02)
+        run: python3 ../scripts/test_recovery_point.py
+      - name: Checkov (reviewed exceptions only)
+        run: |
+          python3 -m pip install --quiet --user checkov
+          ~/.local/bin/checkov -d . --config-file .checkov.yaml --compact --quiet
+
+  locks:
+    name: Lockfiles are current
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: bash deploy/scripts/compile-locks.sh
+      - name: Require no lockfile drift
+        run: git diff --exit-code -- deploy/requirements
+
+  release:
+    name: Release + deployment (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v6
+      - name: Host packages (PostgreSQL 16, Caddy, Python 3.12 venv)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-16 postgresql-client-16 caddy python3.12-venv
+          sudo systemctl stop caddy
+          uname -m; python3.12 --version; caddy version
+      - name: Build the release (reproducible inputs, CPU-only torch)
+        run: |
+          sudo install -d -m 0755 -o "$USER" /opt/language-ai /opt/language-ai/releases
+          bash deploy/scripts/build-release.sh HEAD "$RUNNER_TEMP/dist"
+          ls -l "$RUNNER_TEMP/dist"
+          echo "RELEASE_DIR=/opt/language-ai/releases/$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Heavy ML stack imports on ${{ matrix.arch }}
+        run: |
+          "$RELEASE_DIR/venv/bin/python" - <<'PY'
+          import platform, resource, importlib
+          for m in ["torch", "sentence_transformers", "ctranslate2", "faster_whisper", "azure.cognitiveservices.speech", "yt_dlp", "psycopg"]:
+              mod = importlib.import_module(m)
+              print(f"{m:32} {getattr(mod, '__version__', '?'):12} peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB")
+          import torch
+          print("machine", platform.machine(), "torch cuda available:", torch.cuda.is_available())
+          assert not torch.cuda.is_available()
+          PY
+          du -sh "$RELEASE_DIR/venv"
+      - name: Disposable PostgreSQL 16 on loopback
+        run: |
+          sudo systemctl start postgresql.service
+          for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
+          sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE validate_su LOGIN SUPERUSER PASSWORD 'validate_su'" \
+            -c "CREATE DATABASE validate_su OWNER validate_su" \
+            -c "CREATE ROLE language_ai_test LOGIN SUPERUSER PASSWORD 'language_ai_test'" \
+            -c "CREATE DATABASE language_ai_test OWNER language_ai_test"
+      - name: Full backend suite with the release venv on ${{ matrix.arch }}
+        env:
+          AI_MODE: mock
+          PYTHONPATH: backend
+          CLOUD_P1_REQUIRE_POSTGRES: '1'
+          CLOUD_BACKUP_REQUIRE_PG_TOOLS: '1'
+          CLOUD_DRILL_DISPOSABLE: 'yes'
+          CLOUD_PG_BIN: /usr/lib/postgresql/16/bin
+          TEST_POSTGRES_DSN: postgresql://language_ai_test:language_ai_test@127.0.0.1:5432/language_ai_test
+        run: |
+          "$RELEASE_DIR/venv/bin/python" -m pytest -q -rs -p no:cacheprovider backend/tests --junitxml "$RUNNER_TEMP/junit.xml"
+          python3 .github/scripts/audit_skips.py "$RUNNER_TEMP/junit.xml"
+      - name: Media volume provisioning and identity checks (DEP-03, loop devices)
+        run: sudo setsid --wait timeout --kill-after=30 300 bash deploy/scripts/test-media-volume.sh
+      - name: Deploy and validate with real systemd units (throwaway VM)
+        env:
+          VALIDATE_PG_SUPERUSER_URL: postgresql://validate_su:validate_su@127.0.0.1:5432/validate_su
+          VALIDATE_LOG_DIR: ${{ runner.temp }}/validate-logs
+        run: |
+          tarball=$(ls "$RUNNER_TEMP"/dist/*.tar.gz)
+          sudo rm -rf "$RELEASE_DIR"   # validate the artifact, not the build directory
+          # Own session and a hard time limit: nothing the validation does as root
+          # can take the runner process down with it, so the log always arrives.
+          sudo -E setsid --wait timeout --kill-after=30 1500 bash deploy/scripts/validate-deployment.sh "$tarball" systemd
+      - name: Service and proxy logs (on failure)
+        if: failure()
+        run: |
+          sudo systemctl --no-pager status language-ai language-ai-secrets caddy || true
+          sudo journalctl -u language-ai -u language-ai-secrets -u caddy --no-pager -n 300 || true
+          sudo journalctl -u language-ai -u language-ai-media-check --no-pager | head -40 || true
+          sudo systemctl show -p EnvironmentFiles language-ai || true

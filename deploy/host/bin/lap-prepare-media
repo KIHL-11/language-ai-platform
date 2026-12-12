@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Prepare and mount the media volume at /srv/media. Run as root by cloud-init
+# (deploy/terraform/templates/cloud-init.yaml.tftpl) and by the restore runbook.
+#
+#   lap-prepare-media <device> <staging|production>
+#
+# Fail-closed rules (DEP-03):
+# - A filesystem is created ONLY on a device with no signature at all, and only
+#   if this host has never recorded a media volume (/etc/language-ai/media.env).
+#   A blank device on a host that already had media is a wrong volume: refuse.
+# - A device that has any signature must be ext4 labelled "lapmedia" and carry
+#   the marker of THIS environment; anything else is refused, never formatted.
+# - A host that recorded a filesystem UUID only accepts that UUID again (a
+#   snapshot restore keeps the UUID; the device path may change).
+# - The empty mount point on the root disk is root:root 0000, so nothing running
+#   as the service user can write media to the root disk if the volume is absent.
+# Writes /etc/language-ai/media.env (expected device + filesystem UUID) for
+# lap-check-media, and an fstab line with nofail (the instance still boots for
+# diagnosis; language-ai.service then refuses to start: RequiresMountsFor and
+# language-ai-media-check.service).
+set -euo pipefail
+dev="${1:?usage: lap-prepare-media <device> <staging|production>}"
+env="${2:?usage: lap-prepare-media <device> <staging|production>}"
+case "$env" in staging|production) ;; *) echo "lap-prepare-media: env must be staging or production" >&2; exit 2 ;; esac
+mnt="${LAP_MEDIA_ROOT:-/srv/media}"
+conf="${LAP_MEDIA_ENV_FILE:-/etc/language-ai/media.env}"
+fstab="${LAP_FSTAB:-/etc/fstab}"
+wait_s="${LAP_MEDIA_WAIT_SECONDS:-300}"
+device_timeout="${LAP_MEDIA_DEVICE_TIMEOUT:-120s}"
+marker_name=.lap-media
+label=lapmedia
+die() { echo "lap-prepare-media: REFUSED: $*" >&2; exit 1; }
+log() { echo "lap-prepare-media: $*"; }
+
+# Empty mount point on the root disk: unwritable by the service user.
+if ! mountpoint -q "$mnt"; then
+  install -d -m 0000 -o root -g root "$mnt"
+  chmod 0000 "$mnt"; chown root:root "$mnt"
+fi
+
+for _ in $(seq 1 "$wait_s"); do [ -b "$dev" ] && break; sleep 1; done
+[ -b "$dev" ] || die "media device $dev is not attached"
+real="$(readlink -f "$dev")"
+if mountpoint -q "$mnt"; then
+  mounted_src="$(readlink -f "$(findmnt -no SOURCE --mountpoint "$mnt")")"
+  [ "$mounted_src" = "$real" ] || die "$mnt is already mounted from $mounted_src, not $real"
+fi
+
+recorded_uuid=""
+if [ -f "$conf" ]; then recorded_uuid="$(sed -n 's/^LAP_MEDIA_FS_UUID=//p' "$conf")"; fi
+
+created=0
+sig_type="$(blkid -p -s TYPE -o value "$real" 2>/dev/null || true)"
+if [ -z "$sig_type" ] && ! blkid -p "$real" >/dev/null 2>&1; then
+  # No signature of any kind (blkid exit 2). Never format on a host that already had media.
+  [ -z "$recorded_uuid" ] || die "$dev is blank but this host recorded media filesystem $recorded_uuid (wrong or empty volume attached); not formatting"
+  log "no filesystem on $dev: creating ext4 ($label)"
+  mkfs.ext4 -q -L "$label" "$real"
+  created=1
+fi
+fs_type="$(blkid -p -s TYPE -o value "$real" 2>/dev/null || true)"
+fs_label="$(blkid -p -s LABEL -o value "$real" 2>/dev/null || true)"
+fs_uuid="$(blkid -p -s UUID -o value "$real" 2>/dev/null || true)"
+[ "$fs_type" = ext4 ] || die "$dev holds '${fs_type:-an unknown signature}', not ext4; not formatting"
+[ "$fs_label" = "$label" ] || die "$dev is labelled '${fs_label}', not $label; not formatting"
+[ -n "$fs_uuid" ] || die "$dev has no filesystem UUID"
+[ -z "$recorded_uuid" ] || [ "$recorded_uuid" = "$fs_uuid" ] || die "$dev has filesystem $fs_uuid, this host expects $recorded_uuid"
+
+# One fstab line for the mount point, by UUID.
+line="UUID=$fs_uuid $mnt ext4 defaults,nofail,noatime,x-systemd.device-timeout=$device_timeout 0 2"
+tmp="$(mktemp "$fstab.XXXXXX")"
+awk -v m="$mnt" '!($2 == m)' "$fstab" > "$tmp"; echo "$line" >> "$tmp"
+chmod 0644 "$tmp"; mv -f "$tmp" "$fstab"
+if ! mountpoint -q "$mnt"; then mount -t ext4 -o defaults,noatime "$real" "$mnt"; fi
+
+marker="$mnt/$marker_name"
+if [ "$created" = 1 ]; then
+  printf 'env=%s\n' "$env" > "$marker"; chmod 0444 "$marker"
+elif [ ! -f "$marker" ]; then
+  umount "$mnt"; die "$dev has no $marker_name marker (not a media volume created by this deployment)"
+elif [ "$(sed -n 's/^env=//p' "$marker")" != "$env" ]; then
+  found="$(sed -n 's/^env=//p' "$marker")"; umount "$mnt"; die "$dev belongs to environment '$found', not $env"
+fi
+chown lap:lap "$mnt"; chmod 0750 "$mnt"
+
+install -d -m 0755 "$(dirname "$conf")"
+printf 'LAP_MEDIA_DEVICE=%s\nLAP_MEDIA_FS_UUID=%s\n' "$dev" "$fs_uuid" > "$conf.tmp"
+chmod 0644 "$conf.tmp"; mv -f "$conf.tmp" "$conf"
+log "media volume $fs_uuid mounted at $mnt ($([ "$created" = 1 ] && echo created || echo existing filesystem, not formatted))"

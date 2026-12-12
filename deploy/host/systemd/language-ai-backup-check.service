@@ -1,0 +1,19 @@
+[Unit]
+Description=Language AI: measure the combined DB + media recovery point and publish it to CloudWatch (LAP/Backup)
+Documentation=file:///opt/language-ai/current/docs/DEPLOYMENT-AWS-STAGING-RUNBOOK.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Exit 2 (a recovery point problem) marks the run failed in the journal; the
+# CloudWatch alarms on the published metrics are what notify (monitoring.tf).
+# Read-only AWS calls with the instance role; no application secrets.
+ExecStart=/opt/language-ai/current/deploy/host/bin/lap-recovery-point --collect --publish
+# Same execution context as language-ai-secrets.service: root with no extra
+# sandbox, because the AWS CLI is a snap (snap-confine is setuid and writes
+# under the caller's home, which NoNewPrivileges/ProtectHome/ProtectSystem
+# would break). The tool only runs read-only describe calls and PutMetricData
+# in LAP/Backup (instance role, iam.tf) and reads no application secret.
+PrivateTmp=true
+TimeoutStartSec=240

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Health check for one environment. Exit 0 only if ALL pass:
+#   1. https://$LAP_APP_HOSTNAME/api/health -> {"ok": true}   (through Caddy)
+#   2. https://$LAP_APP_HOSTNAME/api/deployment -> mode "cloud"
+#   3. the session boundary accepts the proxied https request (no session_transport_invalid)
+#   4. a direct loopback request that bypasses Caddy is refused by the boundary
+#      (proves https cannot be asserted without the proxy)
+#   5. the media volume is mounted and is the expected one (lap-check-media)
+#   6. (--full) runtime-role database preflight at CLOUD_STORAGE_MINIMUM_VERSION
+# --watchdog: count consecutive failures in $LAP_RUNTIME_DIR and restart the
+# service after 3 (in addition to systemd's Restart=always for crashes).
+set -uo pipefail
+host="${LAP_APP_HOSTNAME:?}"
+port="${LAP_HTTPS_PORT_NUM:-443}"
+curl_tls=(--resolve "$host:$port:127.0.0.1")
+[ -n "${LAP_CA_FILE:-}" ] && curl_tls+=(--cacert "$LAP_CA_FILE")
+# Same form as CLOUD_SESSION_ORIGIN: the port appears only when it is not 443.
+if [ "$port" = 443 ]; then base="https://$host"; else base="https://$host:$port"; fi
+origin="$base"
+problems=()
+
+body=$(curl -fsS --max-time 10 "${curl_tls[@]}" "$base/api/health" 2>/dev/null) || problems+=("health endpoint unreachable through the HTTPS front end")
+[ -n "${body:-}" ] && ! grep -q '"ok":true' <<<"$body" && problems+=("health endpoint not ok")
+mode=$(curl -fsS --max-time 10 "${curl_tls[@]}" "$base/api/deployment" 2>/dev/null) || problems+=("deployment endpoint unreachable")
+[ -n "${mode:-}" ] && ! grep -q '"mode":"cloud"' <<<"$mode" && problems+=("deployment mode is not cloud")
+proxied=$(curl -sS --max-time 10 "${curl_tls[@]}" -o /dev/null -w '%{http_code}' -H "Origin: $origin" "$base/api/account/me" 2>/dev/null)
+code=$(curl -sS --max-time 10 "${curl_tls[@]}" -H "Origin: $origin" "$base/api/account/me" 2>/dev/null)
+grep -q session_transport_invalid <<<"$code" && problems+=("boundary rejected the proxied https request (proxy headers not trusted?)")
+case "$proxied" in 401|200) ;; *) problems+=("unexpected status $proxied for an unauthenticated session probe") ;; esac
+# uvicorn trusts X-Forwarded-Proto only from 127.0.0.1 (the local Caddy); the
+# app port is never exposed. Without that header the boundary must refuse:
+direct_plain=$(curl -sS --max-time 10 -H "Host: $host" "http://127.0.0.1:8000/api/account/me" 2>/dev/null)
+grep -q session_transport_invalid <<<"$direct_plain" || problems+=("direct plain-http request was not refused by the session boundary")
+
+media_check="${LAP_MEDIA_CHECK:-$(dirname "$(readlink -f "$0")")/lap-check-media}"
+"$media_check" >/dev/null 2>&1 || problems+=("media volume missing or not the expected volume (lap-check-media)")
+
+if [ "${1:-}" = "--full" ]; then
+  if ! out=$(cd "${LAP_CURRENT:-/opt/language-ai/current}/backend" && \
+      CLOUD_RUNTIME_DATABASE_URL="${CLOUD_STORAGE_DATABASE_URL:?}" \
+      "${LAP_CURRENT:-/opt/language-ai/current}/venv/bin/python" scripts/cloud_db.py preflight --minimum "${CLOUD_STORAGE_MINIMUM_VERSION:-0014}" 2>&1); then
+    problems+=("runtime preflight failed")
+  elif ! grep -q '"ok": true' <<<"$out"; then
+    problems+=("runtime preflight not ok")
+  fi
+fi
+
+state="${LAP_RUNTIME_DIR:-/run/language-ai}/health-failures"
+if [ ${#problems[@]} -eq 0 ]; then
+  [ "${1:-}" = "--watchdog" ] && echo 0 > "$state"
+  echo "healthy: $base"
+  exit 0
+fi
+printf 'UNHEALTHY: %s\n' "${problems[@]}"
+if [ "${1:-}" = "--watchdog" ]; then
+  n=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$state"
+  if [ "$n" -ge 3 ]; then
+    echo "3 consecutive failures: restarting language-ai"
+    echo 0 > "$state"
+    if [ -n "${LAP_RESTART_CMD:-}" ]; then $LAP_RESTART_CMD; else systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; fi
+  fi
+fi
+exit 1

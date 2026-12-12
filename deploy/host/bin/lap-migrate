@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Database migrations, run by an OPERATOR with the migration-owner connection.
+# Never run by a deploy, never with the runtime role, never from the app's secrets.
+#   CLOUD_ADMIN_DATABASE_URL=<owner DSN from /lap/<env>/owner/, operator credentials only> \
+#     lap-migrate plan  [--target 0014]
+#     lap-migrate apply --target 0014 --yes
+# Before apply: note the RDS LatestRestorableTime (PITR point) in the change record.
+set -euo pipefail
+cmd="${1:?usage: lap-migrate plan|apply [--target V] [--yes]}"; shift
+root="${LAP_CURRENT:-/opt/language-ai/current}"
+: "${CLOUD_ADMIN_DATABASE_URL:?set the migration-owner DSN (operator only)}"
+if [ -n "${CLOUD_STORAGE_DATABASE_URL:-}" ] && [ "$CLOUD_ADMIN_DATABASE_URL" = "$CLOUD_STORAGE_DATABASE_URL" ]; then
+  echo "lap-migrate: refusing: the admin DSN equals the runtime DSN (roles must be separate)" >&2; exit 2
+fi
+target=(); yes=0
+while [ $# -gt 0 ]; do
+  case "$1" in --target) target=(--target "$2"); shift 2 ;; --yes) yes=1; shift ;; *) echo "unknown $1" >&2; exit 2 ;; esac
+done
+cd "$root/backend"
+case "$cmd" in
+  plan) exec "$root/venv/bin/python" scripts/cloud_db.py plan "${target[@]}" ;;
+  apply)
+    [ ${#target[@]} -eq 2 ] || { echo "lap-migrate: apply needs an explicit --target" >&2; exit 2; }
+    [ "$yes" = 1 ] || { echo "lap-migrate: add --yes after reviewing 'plan' and recording the PITR point" >&2; exit 2; }
+    exec "$root/venv/bin/python" scripts/cloud_db.py apply "${target[@]}" ;;
+  *) echo "unknown command $cmd" >&2; exit 2 ;;
+esac

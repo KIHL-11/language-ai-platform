@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Install (or update) the host configuration from a release directory. Idempotent.
+# Run as root on the instance:  lap-install-host /opt/language-ai/releases/<sha> staging
+set -euo pipefail
+rel="$(readlink -f "${1:?release dir}")"; env="${2:?staging|production}"
+case "$env" in staging|production) ;; *) echo "env must be staging or production" >&2; exit 2 ;; esac
+install -d -m 0755 /etc/language-ai
+install -m 0644 "$rel/deploy/host/env/$env.app.env" /etc/language-ai/app.env
+install -m 0644 "$rel/deploy/host/systemd/"*.service "$rel/deploy/host/systemd/"*.timer /etc/systemd/system/
+install -m 0644 "$rel/deploy/host/caddy/Caddyfile" /etc/caddy/Caddyfile
+# Caddy reads its site address from the environment.
+install -d -m 0755 /etc/systemd/system/caddy.service.d
+cat > /etc/systemd/system/caddy.service.d/language-ai.conf <<CONF
+[Service]
+EnvironmentFile=/etc/language-ai/app.env
+Environment=LAP_HTTPS_PORT= LAP_CADDY_GLOBAL=
+CONF
+install -d -m 0750 -o lap -g lap /var/lib/language-ai /var/lib/language-ai/cache /var/lib/language-ai/storage /var/lib/language-ai/media
+[ -L /opt/language-ai/current ] || ln -sfn "$rel" /opt/language-ai/current
+systemctl daemon-reload
+systemctl enable language-ai-secrets.service language-ai.service language-ai-healthcheck.timer language-ai-backup-check.timer caddy
+echo "installed host configuration for $env from $(basename "$rel")"

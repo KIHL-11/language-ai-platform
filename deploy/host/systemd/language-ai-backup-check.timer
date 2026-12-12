@@ -1,0 +1,10 @@
+[Unit]
+Description=Language AI: recovery point check every 5 minutes (DEP-02)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
