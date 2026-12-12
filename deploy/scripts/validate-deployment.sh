@@ -254,7 +254,8 @@ fi
 if [ "$mode" = systemd ]; then systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; else '$work/restart-direct'; fi
 SH
 chmod +x "$work/restart-fails-off-rel"
-LAP_RESTART_CMD="$work/restart-fails-off-rel" LAP_HEALTH_TIMEOUT=10 "$rel/deploy/host/bin/lap-activate" "$broken" > "$logdir/activate-restartfail.log" 2>&1
+# The timeout also bounds the rollback's health check, so it must cover an app boot.
+LAP_RESTART_CMD="$work/restart-fails-off-rel" LAP_HEALTH_TIMEOUT=40 "$rel/deploy/host/bin/lap-activate" "$broken" > "$logdir/activate-restartfail.log" 2>&1
 rc=$?
 sed 's/^/  activate| /' "$logdir/activate-restartfail.log"
 check "failed restart is not reported active (exit $rc)" test "$rc" != 0
@@ -264,6 +265,7 @@ rm -rf "$tampered" "$broken"
 
 # -------------------------------------------------------- media volume (DEP-03)
 app_running() { pgrep -f "uvicorn app:app --host 127.0.0.1 --port 8000" >/dev/null; }
+app_not_running() { ! systemctl is-active -q language-ai && ! app_running; }
 start_refused() {  # the app must not start; never "healthy"
   if [ "$mode" = systemd ]; then
     systemctl reset-failed language-ai 2>/dev/null
@@ -290,7 +292,8 @@ if [ "$mode" = systemd ]; then
   check "healthy after the mount came back" wait_healthy
   # b. explicit stop of the mount unit stops the app; a cold start (as at boot) mounts it first.
   systemctl stop srv-media.mount; sleep 2
-  check "stopping the media mount unit stops the app" bash -c "! systemctl is-active -q language-ai && ! pgrep -f 'uvicorn app:app --host 127.0.0.1 --port 8000'"
+  # app_running, not pgrep inside bash -c: that command line would match itself.
+  check "stopping the media mount unit stops the app" app_not_running
   systemctl daemon-reload; restart_app
   check "cold start (boot order) mounts the volume before the app and is healthy" wait_healthy
 else
