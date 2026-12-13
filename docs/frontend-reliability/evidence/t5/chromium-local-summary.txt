@@ -1,0 +1,57 @@
+== chromium-desktop
+  Today                                overflow={320: 11} hdr320=353 below24=0 below44=13 zoom=0 scrollers=[] clip=[]
+      offender div > main > div[aria-label="Today language filter"] > button |German (94, 'h-10 border border-[#aebcb6] px-4 aria-pressed:bg-[#dce9e4]')
+  Learn                                overflow={} hdr320=353 below24=0 below44=8 zoom=2 scrollers=[] clip=[]
+  Listening (home)                     overflow={} hdr320=353 below24=0 below44=14 zoom=0 scrollers=[] clip=[]
+  Listening (workspace, plain)         overflow={} hdr320=353 below24=9 below44=72 zoom=0 scrollers=[] clip=[]
+  Listening (workspace, long tokens)   overflow={320: 145, 360: 105, 375: 90, 390: 75, 414: 51} hdr320=353 below24=11 below44=67 zoom=0 scrollers=[('main > div > section > ol', 'auto', 'auto', 288, 501, 556, 556)] clip=[]
+      offender section[aria-label="Listening media and controls"] > div > p > span |The internationalization  (429, '')
+      offender div > ul > li > span |The internationalization  (355, '')
+      offender div > ul > li > span |Saved (41, 'text-sm text-[#176b5b]')
+  Shadowing (home)                     overflow={} hdr320=353 below24=0 below44=14 zoom=0 scrollers=[] clip=[]
+  Shadowing (workspace, plain)         overflow={} hdr320=353 below24=1 below44=15 zoom=0 scrollers=[] clip=[]
+  Shadowing (workspace, long tokens)   overflow={320: 277, 360: 237, 375: 222, 390: 207, 414: 183} hdr320=353 below24=1 below44=15 zoom=0 scrollers=[] clip=[]
+      offender div > main > div > section[aria-label="Reference and recording"] |ReferenceThe internationa (469, 'border-y border-[#ccd6d1] bg-white p-5')
+      offender div > main > div > section[aria-label="Shadowing result"] |Practice resultComplete a (469, 'border-y border-[#ccd6d1] bg-white p-5')
+      offender div > main > ol > li |1. The internationalizati (577, '')
+      offender div > main > ol > li |2. Short line. (577, '')
+  Speaking                             overflow={320: 273, 360: 233, 375: 218, 390: 203, 414: 179} hdr320=353 below24=11 below44=20 zoom=0 scrollers=[] clip=[]
+      offender div > main > section > label |Practice modeReview weak  (336, '')
+      offender div > main > section > label |LanguageEnglishGerman (336, '')
+      offender div > main > section > label |LevelB1B2C1 (336, '')
+      offender div > main > section > label |ProviderGemini Live — pre (336, '')
+  Daily Review                         overflow={} hdr320=353 below24=0 below44=14 zoom=0 scrollers=[] clip=[]
+  Daily Review (session)               overflow={} hdr320=353 below24=0 below44=8 zoom=0 scrollers=[] clip=[]
+  My Library                           overflow={} hdr320=353 below24=0 below44=12 zoom=0 scrollers=[] clip=[]
+  Words & Chunks                       overflow={} hdr320=353 below24=0 below44=29 zoom=0 scrollers=[] clip=[]
+  POP 320 True  {'left': 12, 'top': 657, 'right': 308, 'bottom': 788, 'width': 296, 'height': 131} outX False outY False docOvf 145
+  POP 360 True  {'left': 12, 'top': 657, 'right': 348, 'bottom': 788, 'width': 336, 'height': 131} outX False outY False docOvf 105
+  POP 375 True  {'left': 12, 'top': 657, 'right': 363, 'bottom': 788, 'width': 351, 'height': 131} outX False outY False docOvf 90
+  POP 390 True  {'left': 15, 'top': 657, 'right': 375, 'bottom': 788, 'width': 360, 'height': 131} outX False outY False docOvf 75
+  POP 414 True  {'left': 27, 'top': 657, 'right': 387, 'bottom': 788, 'width': 360, 'height': 131} outX False outY False docOvf 51
+  POP 768 True  {'left': 90, 'top': 256, 'right': 430, 'bottom': 387, 'width': 340, 'height': 131} outX False outY False docOvf 0
+  POP 1024 True  {'left': 90, 'top': 256, 'right': 430, 'bottom': 387, 'width': 340, 'height': 131} outX False outY False docOvf 0
+  POP 1280 True  {'left': 90, 'top': 256, 'right': 430, 'bottom': 387, 'width': 340, 'height': 131} outX False outY False docOvf 0
+  POP 1440 True  {'left': 110, 'top': 318, 'right': 450, 'bottom': 449, 'width': 340, 'height': 131} outX False outY False docOvf 0
+== mobile-chromium
+  Today                                overflow={} hdr320=209 below24=0 below44=14 zoom=0 scrollers=[] clip=[]
+  Learn                                overflow={} hdr320=209 below24=0 below44=8 zoom=2 scrollers=[] clip=[]
+  Listening (home)                     overflow={} hdr320=209 below24=0 below44=14 zoom=0 scrollers=[] clip=[]
+  Listening (workspace, plain)         overflow={} hdr320=209 below24=9 below44=72 zoom=0 scrollers=[] clip=[]
+  Listening (workspace, long tokens)   overflow={412: 53} hdr320=209 below24=11 below44=67 zoom=0 scrollers=[('main > div > section > ol', 'auto', 'auto', 380, 501, 516, 516)] clip=[]
+      offender section[aria-label="Listening media and controls"] > div > p > span |The internationalization  (429, '')
+      offender div > ul > li > span |Saved (41, 'text-sm text-[#176b5b]')
+  Shadowing (home)                     overflow={} hdr320=209 below24=0 below44=14 zoom=0 scrollers=[] clip=[]
+  Shadowing (workspace, plain)         overflow={} hdr320=209 below24=1 below44=15 zoom=0 scrollers=[] clip=[]
+  Shadowing (workspace, long tokens)   overflow={412: 186} hdr320=209 below24=1 below44=15 zoom=0 scrollers=[] clip=[]
+      offender div > main > div > section[aria-label="Reference and recording"] |ReferenceThe internationa (469, 'border-y border-[#ccd6d1] bg-white p-5')
+      offender div > main > div > section[aria-label="Shadowing result"] |Practice resultComplete a (469, 'border-y border-[#ccd6d1] bg-white p-5')
+      offender div > main > ol > li |1. The internationalizati (577, '')
+      offender div > main > ol > li |2. Short line. (577, '')
+  Speaking                             overflow={412: 181} hdr320=209 below24=11 below44=20 zoom=0 scrollers=[] clip=[]
+      offender section > ul > li > label |Visit https://example.com (549, '')
+  Daily Review                         overflow={} hdr320=209 below24=0 below44=14 zoom=0 scrollers=[] clip=[]
+  Daily Review (session)               overflow={} hdr320=209 below24=0 below44=8 zoom=0 scrollers=[] clip=[]
+  My Library                           overflow={} hdr320=209 below24=0 below44=12 zoom=0 scrollers=[] clip=[]
+  Words & Chunks                       overflow={} hdr320=209 below24=0 below44=29 zoom=0 scrollers=[] clip=[]
+  POP 412 True  {'left': 53, 'top': 804, 'right': 413, 'bottom': 935, 'width': 360, 'height': 131} outX False outY True docOvf 53
