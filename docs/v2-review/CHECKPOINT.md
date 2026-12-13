@@ -1,0 +1,44 @@
+# V2 independent review — execution checkpoint
+
+Task: LAP-V2-DESIGN cross-agent continuation (Claude, independent review lane).
+Branch: `claude/v2-independent-review` (new; does not write to `codex/v2-master-design` / #116).
+
+## Baseline at start (2026-12-13)
+
+| Item | Value |
+|---|---|
+| main | `1fcaac9c1afb2710c8ba85a917a366feacb318d7` |
+| #116 head (`codex/v2-master-design`) | `57185541dfe8133e36ecb0c827b5c3ad1d37db59` (2 commits, 9 files under `docs/v2/`) |
+| Control plane | #115 (body + comment 7673826009 = 17-chapter requirements) |
+
+## Codex-reported outputs: push status (verified on GitHub, not from chat)
+
+| Output | On #116 / any remote branch? |
+|---|---|
+| AI Gateway | NOT FOUND |
+| Database Architecture | NOT FOUND |
+| PostgreSQL Validation | NOT FOUND |
+| China / Global Free Deployment | NOT FOUND (only summary rows in `docs/v2/ARCHITECTURE.md`) |
+| Learning Engine | NOT FOUND |
+| 54 technical-debt items | NOT FOUND (`docs/v2/DELIVERY.md` has 16 task rows) |
+| Cost Model | NOT FOUND |
+| Interactive UI Prototype | NOT FOUND (`docs/v2/UI.md` text wireframes only) |
+
+Remote branches searched: all `codex/*`, `claude/*` (no other V2 branch exists). Codex's temporary workspace is not accessible and is not assumed.
+
+## Stages
+
+| # | Stage | State | Output |
+|---|---|---|---|
+| 0 | Remote state check, branch, checkpoint | DONE | this file |
+| 1 | China mainland free deployment fact check | IN PROGRESS | `01-CHINA-FREE-DEPLOYMENT-FACT-CHECK.md` |
+| 2 | Global free deployment fact check | IN PROGRESS | `02-GLOBAL-FREE-DEPLOYMENT-FACT-CHECK.md` |
+| 3 | Reverse review of V2 architecture (#116) | PENDING | `03-ARCHITECTURE-REVERSE-REVIEW.md` |
+| 4 | Security architecture and over-engineering | PENDING | `04-SECURITY-AND-OVERENGINEERING.md` |
+| 5 | 17-chapter requirement coverage | PENDING | `05-REQUIREMENTS-COVERAGE.md` |
+| 6 | Independent roadmap and dependency graph | PENDING | `06-ROADMAP-AND-DEPENDENCIES.md` |
+| 7 | Handoff report | PENDING | `HANDOFF.md` |
+
+## Boundaries
+
+Documentation only. No merge, deploy, paid resources, AWS apply, real mail, migrations, real learning data, or writes to #116 / Codex branches.
