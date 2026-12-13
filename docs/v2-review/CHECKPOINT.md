@@ -31,7 +31,7 @@ Remote branches searched: all `codex/*`, `claude/*` (no other V2 branch exists).
 | # | Stage | State | Output |
 |---|---|---|---|
 | 0 | Remote state check, branch, checkpoint | DONE | this file |
-| 1 | China mainland free deployment fact check | IN PROGRESS | `01-CHINA-FREE-DEPLOYMENT-FACT-CHECK.md` |
+| 1 | China mainland free deployment fact check | DONE — all facts UNVERIFIED (provider domains blocked by session network) | `01-CHINA-FREE-DEPLOYMENT-FACT-CHECK.md` |
 | 2 | Global free deployment fact check | IN PROGRESS | `02-GLOBAL-FREE-DEPLOYMENT-FACT-CHECK.md` |
 | 3 | Reverse review of V2 architecture (#116) | DONE | `03-ARCHITECTURE-REVERSE-REVIEW.md` |
 | 4 | Security architecture and over-engineering | PENDING | `04-SECURITY-AND-OVERENGINEERING.md` |
