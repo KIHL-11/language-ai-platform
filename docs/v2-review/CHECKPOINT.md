@@ -55,4 +55,4 @@ Draft PR: #117 (docs only; links #115, #116). Owner-accepted baseline: main `1fc
 | P3-4 SEC-07 special review | DONE | `09-SEC-07-RELEASE-INTEGRITY.md` |
 | P3-5 Core runtime split + isolated feasibility | DONE (x86_64 measured; aarch64 and model-weight RSS pending) | `10-CORE-RUNTIME-SPLIT.md` |
 | P3-6 #81–#85 audit | DONE | `11-P8-STACK-AUDIT.md` |
-| P3-7 Cross-agent reconciliation matrix | PENDING | `12-RECONCILIATION-MATRIX.md` |
+| P3-7 Cross-agent reconciliation matrix | DONE (vs codex/v2-master-design @ 5718554; 2 conflicts R2, R3) | `12-RECONCILIATION-MATRIX.md` |
