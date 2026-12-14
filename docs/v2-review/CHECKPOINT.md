@@ -42,3 +42,17 @@ Remote branches searched: all `codex/*`, `claude/*` (no other V2 branch exists).
 ## Boundaries
 
 Documentation only. No merge, deploy, paid resources, AWS apply, real mail, migrations, real learning data, or writes to #116 / Codex branches.
+
+## Phase III (2026-12-14)
+
+Draft PR: #117 (docs only; links #115, #116). Owner-accepted baseline: main `1fcaac9`, #116 `5718554`, review `4018d69`, #106 `173c8c6`.
+
+| Task | State | Output |
+|---|---|---|
+| P3-1 Draft documentation PR | DONE | #117 |
+| P3-2 Free server deep verification (Oracle ARM64) | PENDING | `07-ORACLE-ARM64-PROFILE.md`, updates to 02 |
+| P3-3 China zero-cost profiles | PENDING | `08-CHINA-ZERO-COST-PROFILES.md` |
+| P3-4 SEC-07 special review | PENDING | `09-SEC-07-RELEASE-INTEGRITY.md` |
+| P3-5 Core runtime split + isolated feasibility | PENDING | `10-CORE-RUNTIME-SPLIT.md` |
+| P3-6 #81–#85 audit | PENDING | `11-P8-STACK-AUDIT.md` |
+| P3-7 Cross-agent reconciliation matrix | PENDING | `12-RECONCILIATION-MATRIX.md` |
