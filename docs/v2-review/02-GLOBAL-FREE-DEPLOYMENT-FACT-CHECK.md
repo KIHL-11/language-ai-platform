@@ -188,3 +188,18 @@ Owner 需要决定：
 4. 邮件供应商与日上限：Brevo / Mailjet（EU 公司，驻留未核实）还是 Resend（数据在美国）？
 5. Whisper 策略：关闭 / 本地 worker / 浏览器端 spike / 按需付费 API（逐次授权）？
 6. 是否在会话网络中放行第 0 节列出的域名，重跑本核查把关键条目升级为 VERIFIED？
+
+## 6. Phase III 更新（2026-12-14）
+
+- **Render：VERIFIED（本会话直接读取 https://render.com/docs/free）**
+  - 15 分钟无入站流量即休眠。
+  - 本地文件在重部署、重启或休眠后丢失，免费实例不能挂持久盘。
+  - 免费 PG 1 GB，**创建 30 天后过期**，每个 workspace 只能有 1 个。
+  - 免费 Web Service **禁止出站 25/465/587**（SMTP）。
+  - 每月 750 实例小时。
+  - 超出带宽后：有付款方式则计费；没有付款方式则暂停到月底。
+  - 结论：不能作为持久化应用或邮件登录的主机，只能用于演示。
+- **Oracle Always Free：ChatGPT 外部读取官方页面**
+  - 1,500 OCPU-hours 和 9,000 GB-hours，约等于 2 OCPU + 12 GB；200 GB 块存储；5 个卷备份；存在闲置回收。
+  - 另一份 ARM 文档写的是 3,000 / 18,000，**口径不一致**，设计按保守值处理。详见 07 号。
+- **定向放行建议（交给 Owner，不自动执行，不开放全部公网）**：只放行 `docs.oracle.com`、`neon.com`、`supabase.com`、`developers.cloudflare.com`、`www.cloudflare.com`、`koyeb.com`、`www.brevo.com`、`www.mailjet.com`、`resend.com`、`aws.amazon.com`（已允许）。其余事实由 ChatGPT 外部核验，问题清单见 07 号 §6。

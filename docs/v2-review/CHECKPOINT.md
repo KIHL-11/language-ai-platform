@@ -50,7 +50,7 @@ Draft PR: #117 (docs only; links #115, #116). Owner-accepted baseline: main `1fc
 | Task | State | Output |
 |---|---|---|
 | P3-1 Draft documentation PR | DONE | #117 |
-| P3-2 Free server deep verification (Oracle ARM64) | PENDING | `07-ORACLE-ARM64-PROFILE.md`, updates to 02 |
+| P3-2 Free server deep verification (Oracle ARM64) | DONE (Render VERIFIED; Oracle via external read; account facts UNVERIFIED) | `07-ORACLE-ARM64-PROFILE.md`, updates to 02 |
 | P3-3 China zero-cost profiles | PENDING | `08-CHINA-ZERO-COST-PROFILES.md` |
 | P3-4 SEC-07 special review | PENDING | `09-SEC-07-RELEASE-INTEGRITY.md` |
 | P3-5 Core runtime split + isolated feasibility | PENDING | `10-CORE-RUNTIME-SPLIT.md` |
