@@ -54,5 +54,5 @@ Draft PR: #117 (docs only; links #115, #116). Owner-accepted baseline: main `1fc
 | P3-3 China zero-cost profiles | PENDING | `08-CHINA-ZERO-COST-PROFILES.md` |
 | P3-4 SEC-07 special review | DONE | `09-SEC-07-RELEASE-INTEGRITY.md` |
 | P3-5 Core runtime split + isolated feasibility | DONE (x86_64 measured; aarch64 and model-weight RSS pending) | `10-CORE-RUNTIME-SPLIT.md` |
-| P3-6 #81–#85 audit | PENDING | `11-P8-STACK-AUDIT.md` |
+| P3-6 #81–#85 audit | DONE | `11-P8-STACK-AUDIT.md` |
 | P3-7 Cross-agent reconciliation matrix | PENDING | `12-RECONCILIATION-MATRIX.md` |

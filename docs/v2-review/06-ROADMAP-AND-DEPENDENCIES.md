@@ -139,7 +139,7 @@ flowchart LR
   - 用合成复习日志离线比较 FSRS 和现有 SM-2。
 - **Dependencies**
   - V2-03：Study Bank 和 Review 的 PG 迁移要先对齐 #84/#85。
-  - 新增 PG 迁移编号由协调者分配。叠加 PR 已经占用：`0010_library_media_cleanup_worker`（#81 起）、`0011_ai_chunk_edit_action`（#83 起）、`0012_review_new_card_quota`（#85）。main 有 0014，0013 在这些分支中未见。新迁移编号必须在 B1–B5 落地顺序确定后再分配，避免冲突。
+  - 新增 PG 迁移编号由协调者分配。**更正（Phase III，见 11 号）**：main 已把 0010–0013 冻结为 B 系列保留号，runner 永远拒绝执行（`backend/services/cloud/migrations.py:6-7`），所以新迁移一律使用 **≥0015** 的编号。B5 的 0012 也要改号，并与本任务合并成一次迁移。
 - **Acceptance**
   - 迁移前后对同一合成数据集的到期计算一致，即零重置。
   - 两个标签页重复提交同一评分只记录一次。
