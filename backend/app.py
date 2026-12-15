@@ -6,12 +6,14 @@ r"""
 """
 import asyncio
 import base64
+import logging
 import math
 import os
 import re
 import subprocess
 import tempfile
 import threading
+import wave
 from pathlib import Path
 from typing import Optional
 
@@ -31,6 +33,9 @@ from services.auth.identity import (
     ProviderAccessDependency,
     deployment_mode,
 )
+from fastapi import Query
+from pydantic import Field
+from services import limits as resource_limits
 
 BASE = Path(__file__).parent
 MEDIA = BASE / "media"
@@ -53,6 +58,16 @@ async def optional_dependency_missing(_request: Request, exc: OptionalDependency
     return JSONResponse(status_code=503, content={"detail": exc.detail()})
 
 
+RESOURCE_LIMITS = resource_limits.load_resource_limits()  # invalid env -> fail fast
+ASR_SLOT = resource_limits.ConcurrencySlot(RESOURCE_LIMITS.asr_concurrency)
+TTS_CLOUD_LIMITER = resource_limits.SlidingWindowLimiter(RESOURCE_LIMITS.tts_cloud_requests_per_minute)
+log = logging.getLogger(__name__)
+app.add_middleware(resource_limits.BodySizeLimitMiddleware, caps={
+    "/api/transcribe": RESOURCE_LIMITS.transcribe_max_bytes + resource_limits.MULTIPART_OVERHEAD_BYTES,
+    "/api/extract-doc": RESOURCE_LIMITS.extract_doc_max_bytes + resource_limits.MULTIPART_OVERHEAD_BYTES,
+    "/api/tts": resource_limits.JSON_BODY_MAX_BYTES,
+    "/api/segment": resource_limits.JSON_BODY_MAX_BYTES,
+})
 from services.auth.browser import BrowserSessionBoundary, router as account_router
 app.include_router(account_router,prefix='/api')
 app.add_middleware(
@@ -157,7 +172,7 @@ VOICE_LIST = {
 }
 
 class TTSReq(BaseModel):
-    text: str
+    text: str = Field(max_length=RESOURCE_LIMITS.tts_max_chars)
     accent: str = "en-US"        # en-US / en-GB
     gender: str = "female"        # female / male（无指定 voice 时的兜底）
     voice: Optional[str] = None   # 指定具体嗓音，优先于 accent/gender
@@ -195,6 +210,12 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
     if key in _cache:
         audio, marks = _cache[key]
     else:
+        if _identity.mode is DeploymentMode.CLOUD:  # cache hits cost no upstream call
+            retry_after = TTS_CLOUD_LIMITER.check(_identity.authenticated_user_id or "")
+            if retry_after is not None:
+                raise resource_limits.limit_error(
+                    429, "tts_rate_limited", "Too many pronunciation requests. Please retry shortly.",
+                    headers={"Retry-After": str(retry_after)})
         try:
             async with asyncio.timeout(TTS_TIMEOUT_SECONDS):
                 audio, marks = await synth(req.text, voice, req.rate)
@@ -294,7 +315,7 @@ def _load_azure_from_file():
 _load_azure_from_file()
 
 
-def _to_wav16k(raw: bytes, suffix: str) -> str:
+def _to_wav16k(raw: bytes, suffix: str, max_seconds: Optional[float] = None) -> str:
     """把上传的音频(webm/ogg/wav…)用 ffmpeg 转成 Azure 要的 16k 单声道 16bit PCM wav，返回临时文件路径。"""
     input_path = ""
     output_path = ""
@@ -308,7 +329,8 @@ def _to_wav16k(raw: bytes, suffix: str) -> str:
         subprocess.run(
             [
                 "ffmpeg", "-y", "-i", input_path,
-                "-ar", "16000", "-ac", "1", "-f", "wav", output_path,
+                "-ar", "16000", "-ac", "1", "-f", "wav",
+                *(["-t", str(max_seconds)] if max_seconds else []), output_path,
             ],
             check=True,
             capture_output=True,
@@ -465,25 +487,44 @@ def _transcribe_text(wav_path: str) -> str:
     return " ".join(s.text.strip() for s in segs).strip()
 
 
+def _wav_seconds(wav_path: str) -> float:
+    with wave.open(wav_path, "rb") as handle:
+        return handle.getnframes() / float(handle.getframerate() or 1)
+
+
 @app.post("/api/transcribe")
 async def api_transcribe(
     _identity: IdentityDependency, audio: UploadFile = File(...)
 ):
-    raw = await audio.read()
+    max_seconds = RESOURCE_LIMITS.transcribe_max_seconds
+    raw = await resource_limits.read_upload_capped(audio, RESOURCE_LIMITS.transcribe_max_bytes)
     if not raw:
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到音频。"})
+    if not ASR_SLOT.try_acquire():
+        raise resource_limits.asr_busy()
     suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
     wav = None
     try:
-        wav = await run_in_threadpool(_to_wav16k, raw, suffix)
+        # "-t" bounds ffmpeg's decode work; the decoded WAV length is the duration
+        # check, because container headers can lie (or, for MediaRecorder WebM, be absent).
+        wav = await run_in_threadpool(_to_wav16k, raw, suffix, max_seconds + 1)
+        if _wav_seconds(wav) > max_seconds:
+            raise resource_limits.limit_error(
+                422, "audio_too_long", f"Audio longer than {max_seconds} seconds is not accepted.")
         text = await run_in_threadpool(_transcribe_text, wav)
         return {"ok": True, "text": text}
-    except subprocess.CalledProcessError as ex:
+    except HTTPException:
+        raise
+    except (subprocess.CalledProcessError, wave.Error, EOFError) as ex:
+        log.warning("transcribe: transcode failed: %r", getattr(ex, "stderr", ex))
         return JSONResponse(status_code=400, content={
-            "ok": False, "message": "音频转码失败：" + (ex.stderr or b"").decode("utf-8", "ignore")[-300:]})
-    except Exception as ex:
-        return JSONResponse(status_code=500, content={"ok": False, "message": "本地识别失败：" + str(ex)})
+            "ok": False, "code": "transcode_failed", "message": "音频转码失败。"})
+    except Exception:
+        log.exception("transcribe: local recognition failed")
+        return JSONResponse(status_code=500, content={
+            "ok": False, "code": "asr_failed", "message": "本地识别失败。"})
     finally:
+        ASR_SLOT.release()
         if wav:
             try: os.unlink(wav)
             except OSError: pass
@@ -510,9 +551,12 @@ def _extract_doc_text(raw: bytes, filename: str) -> str:
     if ext == ".pdf":
         from pypdf import PdfReader
         reader = PdfReader(io.BytesIO(raw))
+        if len(reader.pages) > RESOURCE_LIMITS.pdf_max_pages:
+            raise resource_limits.DocumentLimitError("document_too_many_pages")
         return "\n\n".join((p.extract_text() or "") for p in reader.pages).strip()
     if ext == ".docx":
         import docx
+        resource_limits.check_docx_archive(raw, RESOURCE_LIMITS.docx_max_uncompressed_bytes)
         d = docx.Document(io.BytesIO(raw))
         return "\n".join(p.text for p in d.paragraphs if p.text.strip()).strip()
     if ext == ".doc":
@@ -520,23 +564,43 @@ def _extract_doc_text(raw: bytes, filename: str) -> str:
     raise ValueError("unsupported")
 
 
+_DOC_LIMIT_MESSAGES = {
+    "document_too_many_pages": "PDF 页数超过上限。",
+    "document_too_large": "文档解压后的内容过大。",
+}
+
+
+def _document_unreadable(ex: Optional[Exception] = None) -> HTTPException:
+    if ex is not None:
+        log.warning("extract-doc: parse failed", exc_info=ex)
+    return resource_limits.limit_error(
+        422, "document_unreadable", "文件无法解析，请确认是完整的 PDF 或 .docx 文件。")
+
+
 @app.post("/api/extract-doc")
 async def api_extract_doc(
     _identity: IdentityDependency, doc: UploadFile = File(...)
 ):
-    raw = await doc.read()
+    raw = await resource_limits.read_upload_capped(doc, RESOURCE_LIMITS.extract_doc_max_bytes)
     if not raw:
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到文件。"})
     name = doc.filename or ""
     ext = os.path.splitext(name)[1].lower()
     try:
         text = await run_in_threadpool(_extract_doc_text, raw, name)
+    except resource_limits.DocumentLimitError as err:
+        if err.code != "document_unreadable":
+            raise resource_limits.limit_error(422, err.code, _DOC_LIMIT_MESSAGES[err.code]) from err
+        raise _document_unreadable() from err
     except ValueError as ve:
+        if str(ve) not in ("doc_old", "unsupported"):
+            raise _document_unreadable(ve) from ve
         msg = ("旧版 .doc 暂不支持，请用 Word 另存为 .docx 或导出 PDF 再上传。"
                if str(ve) == "doc_old" else "只支持 PDF 和 .docx 文件。")
         return JSONResponse(status_code=400, content={"ok": False, "message": msg})
     except Exception as ex:
-        return JSONResponse(status_code=500, content={"ok": False, "message": "解析失败：" + str(ex)})
+        # Parsers of untrusted files raise anything; details stay in server logs.
+        raise _document_unreadable(ex) from ex
     text = _clean_doc_text(text)
     if not text:
         msg = ("这个 PDF 没有可提取的文字（多半是扫描/图片版），需要 OCR 才能识别，暂未支持。"
@@ -597,8 +661,8 @@ def word_break(text: str, answer: str, maxlen: int = 20):
 
 
 class SegReq(BaseModel):
-    text: str
-    answer: str = ""
+    text: str = Field(max_length=RESOURCE_LIMITS.segment_max_chars)
+    answer: str = Field("", max_length=RESOURCE_LIMITS.segment_max_chars)
 
 
 @app.post("/api/segment")
@@ -610,7 +674,7 @@ async def api_segment(req: SegReq):
 # ---------- 音标：本地 CMU 词典→IPA（离线、覆盖广、不依赖国外词典 API）----------
 _e2ipa = None
 @app.get("/api/ipa")
-async def api_ipa(word: str = ""):
+async def api_ipa(word: str = Query("", max_length=RESOURCE_LIMITS.ipa_max_chars)):
     """查单词音标。本地 eng_to_ipa（含 CMU 词典，规则/不规则/人名/缩写都覆盖）。
     查不到的生僻/合成词返回空串，前端再退到在线词典兜底。"""
     global _e2ipa
