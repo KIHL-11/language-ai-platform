@@ -76,3 +76,40 @@ def available(module: str) -> bool:
         # find_spec imports parent packages for dotted names; a missing parent
         # means the module is not available.
         return False
+
+
+class LazyExports:
+    """Module attributes that come from an optional package, imported on first use.
+
+    Use it as a module's PEP 562 ``__getattr__`` so ``module.Name`` keeps
+    working (and stays patchable in tests), while importing the module itself
+    no longer imports the optional package::
+
+        _exports = LazyExports(globals(), "media.url_extraction",
+                               {"YoutubeDL": ("yt_dlp", "YoutubeDL")})
+        __getattr__ = _exports.__getattr__
+
+    ``get(name)`` returns the current module attribute (a test's monkeypatch
+    included) or imports and caches the real one.
+    """
+
+    def __init__(self, module_globals: dict, capability: str, exports: dict[str, tuple[str, str]]):
+        self._globals = module_globals
+        self.capability = capability
+        self._exports = dict(exports)
+
+    def __getattr__(self, name: str):
+        try:
+            module, attribute = self._exports[name]
+        except KeyError:
+            raise AttributeError(
+                f"module {self._globals.get('__name__')!r} has no attribute {name!r}"
+            ) from None
+        value = getattr(require(module, self.capability), attribute)
+        self._globals[name] = value
+        return value
+
+    def get(self, name: str):
+        if name in self._globals:
+            return self._globals[name]
+        return self.__getattr__(name)

@@ -95,3 +95,53 @@ def test_handler_maps_missing_dependency_to_stable_503(sync):
 
 def test_app_registers_the_handler():
     assert app_module.app.exception_handlers[OptionalDependencyMissing] is app_module.optional_dependency_missing
+
+
+# ---- T-503-contract: URL extraction and discovery without yt-dlp (C2-C4) ----
+
+def _without_yt_dlp(monkeypatch):
+    """Make yt-dlp absent for this test, in any environment."""
+    from services.media import extractor
+
+    for name in ("yt_dlp", "yt_dlp.utils"):
+        monkeypatch.setitem(sys.modules, name, None)
+    for name in ("YoutubeDL", "DownloadError", "download_range_func"):
+        monkeypatch.delitem(vars(extractor), name, raising=False)
+
+
+def _expected(capability):
+    return {"detail": OptionalDependencyMissing(capability, "yt_dlp").detail()}
+
+
+def test_extract_without_yt_dlp_returns_dependency_missing(monkeypatch):
+    _without_yt_dlp(monkeypatch)
+    response = TestClient(app_module.app).post("/api/extract", json={"url": "https://youtu.be/abc"})
+    assert response.status_code == 503
+    assert response.json() == _expected("media.url_extraction")
+
+
+def test_lesson_from_url_without_yt_dlp_returns_dependency_missing(monkeypatch):
+    _without_yt_dlp(monkeypatch)
+    response = TestClient(app_module.app).post(
+        "/api/lesson/from-url", json={"url": "https://youtu.be/abc", "source_language": "en"}
+    )
+    assert response.status_code == 503
+    assert response.json() == _expected("media.url_extraction")
+
+
+def test_media_discovery_without_yt_dlp_returns_dependency_missing(monkeypatch):
+    _without_yt_dlp(monkeypatch)
+    response = TestClient(app_module.app).post("/api/media/discover", json={"query": "Language lesson"})
+    assert response.status_code == 503
+    assert response.json() == _expected("media.discovery")
+
+
+def test_subtitle_enrichment_without_yt_dlp_raises_dependency_missing(monkeypatch):
+    from services.media.subtitle_enrichment import _default_ydl_factory, _is_download_error
+
+    _without_yt_dlp(monkeypatch)
+    with pytest.raises(OptionalDependencyMissing) as caught:
+        _default_ydl_factory({})
+    assert caught.value.capability == "media.subtitle_enrichment"
+    assert _is_download_error(RuntimeError("x")) is False
+

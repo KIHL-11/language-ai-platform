@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException
 
 from services.auth.identity import IdentityDependency, PersonalStorageDependency
 from services.media.extractor import extract_media
+from services.runtime.optional import OptionalDependencyMissing
 from services.schemas.lesson import Lesson
 from services.schemas.requests import LessonFromUrlRequest
 from services.training.lesson import create_lesson
@@ -47,6 +48,8 @@ def generate_lesson_from_url(
             request.vocals,
             request.source_language,
         )
+    except OptionalDependencyMissing:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

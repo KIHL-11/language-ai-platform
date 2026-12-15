@@ -274,6 +274,8 @@ def api_extract(req: ExtractReq, _storage: PersonalStorageDependency):    # ç”¨å
             req.vocals,
             req.source_language,
         )
+    except OptionalDependencyMissing:
+        raise
     except Exception as ex:
         return JSONResponse(status_code=400, content={"error": str(ex)})
 
