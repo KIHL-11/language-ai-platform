@@ -1,0 +1,32 @@
+# Wave 1 审核门（Independent Review & Integration Gate）
+
+- 更新：2026-12-15。main = `7f6b1d58e5b10454b6945d80f4d3f3c0a214bce1`（#114 已合并）。
+- 审核者是独立的 Claude Agent（r1 / r2 / r3），不是各 PR 的实现者，对 GitHub 只读。
+- 原生 `security_review` 为 null，这些审核**不能代替** Codex 审核。
+
+| PR | 最终 HEAD | 审核轮次与结论 | 未关闭项 | CI（最新一轮，`filter=latest`） | 状态 |
+|---|---|---|---|---|---|
+| #118 V2-11/P-1 | `731b12b03572a9d551556a1bfc7269ac6cd0809f` | 2442300：APPROVE（3 MINOR）→ 731b12b 增量复审：**APPROVE**，3 个 MINOR 已关闭 | NOTE（Mieterin / gute 词形；version 校验宽松；FIFO 路径） | 17/17 success，五个浏览器项目都是 11 passed / 1 个设计性 skip（首轮有两个 job 因基础设施失败：Docker Hub 502 和 apt 签名失效，只重跑了失败的 job） | **合并候选**，Draft |
+| #119 V2-04 | `ac00bd9912520fdd0697985d2c51fa99f236b780` | e604acb：CHANGES-REQUIRED（F1 BLOCKER DOCX 内存放大、F2 MAJOR 加密 PDF 页数）→ 1ba2d4c：APPROVE（D1/D2 MINOR）→ ac00bd9：**APPROVE**，0 MINOR | NOTE：N1 孤立代理字符返回的错误码；N2 子进程只设了 soft rlimit；D3 没有进程沙箱；**D4 误提交的 WAV 仍在 65e74e6 的历史中**；D5 不读取请求体的路由仍会把 body 读完 | 17/17 success，首次运行即通过 | **合并候选**，Draft；**WAV 的处理方式需要 Owner 决定** |
+| #120 V2-R1 | `2d0945303a0e09dab08eef96eb232f7b690d0bff` | **有条件 APPROVE**（4 MINOR） | 4 个 MINOR；需要 #119 先合并，再重新合并 #119 的最终 HEAD、更新基线、核对净差异，然后复审 | 旧 HEAD 上 mobile-webkit 失败（#114 之前的 Speaking 溢出），**不再接受** | 等待 #119 合并 |
+
+## 本地测试证据（Python 3.12 全量 venv，PG16，CI 环境变量）
+
+| 对象 | passed | failed | allowed skip | unexpected skip |
+|---|---|---|---|---|
+| main 1fcaac9 基线 | 1053 | 0 | 9 | 0 |
+| #118 @ 731b12b | 1103 | 0 | 9 | 0 |
+| #119 @ ac00bd9 | 1132 | 0 | 9 | 0 |
+| #120 @ 2d09453 | 1117（core：1105，另有 12 个按标记排除） | 0 | 9 | 0 |
+
+## #119 的关键修复证据（审核者实测）
+
+- **DOCX 内存放大**：49 MiB 的 XML、108 KiB 的上传，修复前 114 s、服务器内存 +2.6 GiB；修复后 1.1 s 返回 422，子进程在 512 MiB 处被杀掉，服务器内存不变。
+- **加密 PDF**：3000 页、`/Count` 改成 1 的样本，现在返回 422。
+- **解析输出**：15.1M 字符的 CJK 输出，修复后 0.7 s 返回 422。990k 字符仍然返回 200。
+- **缺少解析库**：返回 503 `dependency_missing`。
+
+## 下一步
+
+1. Owner 决定 WAV 的处理方式（squash 合并、换一个干净的分支、或者登记为例外），然后决定是否合并 #119 和 #118。**审核者不合并，协调者也不合并。**
+2. #119 合并后，#120 要合并 main（包含 #119 的最终 HEAD），修复 4 个 MINOR 并接入 `DocumentDependencyMissing`，加入 A7/A9 的 workflow（14 号 §9.3），然后对新 HEAD 做独立复审，并重跑五项必需检查和五个浏览器项目。
