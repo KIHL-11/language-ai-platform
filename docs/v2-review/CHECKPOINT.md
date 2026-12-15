@@ -66,6 +66,6 @@ Owner 裁决：R2 = 按功能移植，0010–0013 保持冻结，新迁移从 00
 | P4-1 ADRs (R2, R3, CORE split) | DONE (ADR-R-01/02 ACCEPTED, ADR-R-03 PROPOSED; SEC-07 refined to F1–F8) | `13-ADR.md`, refinement of `09` |
 | P4-2 Oracle profile update + recovery | DONE | `07-ORACLE-ARM64-PROFILE.md` §1, §4, §6, §7 |
 | P4-3 CORE runtime implementation spec | DONE | `14-CORE-RUNTIME-IMPL-SPEC.md` |
-| P4-4 Unified roadmap P0–P4 | PENDING | `15-UNIFIED-ROADMAP.md` |
+| P4-4 Unified roadmap P0–P4 | DONE (Codex V2-01..16 as primary IDs) | `15-UNIFIED-ROADMAP.md` |
 | P4-5 Reconciliation re-check of #116 | PENDING | `12-RECONCILIATION-MATRIX.md` |
 | P4-6 Final checkpoint (#117, #115, HANDOFF) | PENDING | `HANDOFF.md` |
