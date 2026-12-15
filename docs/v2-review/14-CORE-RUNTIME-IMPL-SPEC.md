@@ -105,3 +105,54 @@
 | `extract_media` 中有隐藏的 yt-dlp 依赖分支 | 开发 Agent 必须在 core 环境中跑完整的 Lesson 导入测试，覆盖文本、上传、URL 三个分支 |
 | marker 被滥用来掩盖其他失败 | 全量 job 不做过滤；core job 的取消选择集合必须与 marker 集合对账；评审时检查每一个新增的 marker |
 | numpy<2 的约束影响 aarch64 | #106 已经在 aarch64 上安装过 `numpy==1.26.4`（全量 lock）；core 继承同一个版本 |
+
+## 9. 验收补充（Wave 1 审核阶段，2026-12-15）
+
+### 9.1 A3 口径修正
+
+A3 的判定改为以下三条，都必须满足：
+1. **零新增跳过**：core job 的 skip 集合必须与同一 commit 上全量 required job 的 skip 集合**完全相同**。
+2. **零非授权跳过**：每一个 skip 都必须出现在 `audit_skips.py` 的 `ALLOWED_SKIPS` 中。
+3. **既有允许跳过单独统计**：报告里分列。当前是 9 项 `test_dictionary_real_data`（`RUN_REAL_DICTIONARY_SMOKE`），它们不计入“通过”，也不计入“失败”。
+
+报告格式固定为 `passed / failed / allowed-skips(9) / unexpected-skips(0) / deselected(=marker 集合)`。
+
+> 此前“0 skipped”的写法与实际的 9 项允许跳过不一致，现予以纠正。#120 的实测结果 1105 passed / 9 allowed / 0 unexpected / 12 deselected 满足修正后的 A3。
+
+### 9.2 A4 测量的统一口径（阈值保持 Owner 已确定的 ≤ 160 MB）
+
+| 项目 | 规定 |
+|---|---|
+| 单位 | **MiB**（1 MiB = 1,048,576 字节）。文档中的 “MB” 一律按 MiB 理解 |
+| 构建 | `python3.12 -m venv /tmp/core-venv && /tmp/core-venv/bin/pip install --no-cache-dir -r backend/requirements-core.txt`（**不安装** dev 依赖，也不运行测试，因为测试会生成 `__pycache__`） |
+| 测量命令 | `du -s --block-size=1M /tmp/core-venv`（磁盘占用），同时记录 `du -s --apparent-size --block-size=1M`。**以第一个值判定** |
+| 记录 | 架构、Python 版本、pip 版本、commit SHA、`pip freeze` 的哈希 |
+| 判定 | x86_64 和 aarch64 **分别** ≤ 160 MiB |
+
+#120 报告的 149 MB 是在 x86_64 上测得，包含 pip，不含 dev 依赖。CI 中需要按上表命令复测，统一单位后再记录为 A4 的正式值。
+
+### 9.3 A7 和 A9 的验证方案（不购买服务器，不创建云资源，不修改 #106）
+
+复用 #106 已经验证过的 GitHub 托管 runner：`deploy-validate.yml` 的矩阵为 `ubuntu-24.04`（x86_64）和 `ubuntu-24.04-arm`（aarch64），两者都以 systemd 作为 PID 1，属于一次性 VM。**只复用 runner 和它的验证方式，不修改 #106 的任何文件。**
+
+计划在 #120（或者它之后的后续 PR）中新增一个**非 required** 的 workflow，`core-runtime-acceptance.yml`：
+
+| 步骤 | 内容 |
+|---|---|
+| 矩阵 | `ubuntu-24.04`、`ubuntu-24.04-arm` |
+| A4 | 按 §9.2 的命令测量 |
+| A5 / A6 | 用 `systemd-run --unit=lap-core --property=CPUQuota=200% --property=MemoryMax=12G --uid=<非 root 用户> -- <venv>/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1` 启动。30 秒后读取 `/proc/<MainPID>/status` 中的 `VmRSS` 作为 A5；完成 50 次 IPA 和 50 次分词请求后再读一次作为 A6。重复 3 次，取中位数 |
+| A7 | 每轮开始前执行 `systemctl stop lap-core`，然后 `sync; echo 3 > /proc/sys/vm/drop_caches`。计时从 `systemctl start lap-core`（或 `systemd-run`）返回开始，每 50 ms 轮询一次 `/api/health`，直到第一次返回 200。重复 3 次，取中位数 |
+| 产物 | 每个架构一个 JSON（全部原始值、环境、SHA），作为 artifact 上传。阈值不达标时，job 失败 |
+
+**规格符合性**
+
+- **A9（aarch64）**：`ubuntu-24.04-arm` 的测量结果**直接满足 A9**（规格写明“#106 的 aarch64 job，或 Oracle A1”）。
+- **A7**：规格要求“Oracle 规格的 2 OCPU VM，或同等规格的 CI runner”。托管 runner 是 4 vCPU；用 `CPUQuota=200%` 把 CPU 限到 2 核，用 `MemoryMax=12G` 对应 12 GB。这是**受限代理环境**，不等于真实的 A1 VM。
+  - 本方案把这个代理环境的结果记为 **A7-proxy**。
+  - **A7 本身保持 NOT MEASURED**，直到 Owner 明确接受“受限 CI runner”属于规格中的“同等规格 CI runner”。
+  - **不放宽 5 秒阈值**。
+
+**无法取得环境时**：如果 arm runner 不可用（排队超时、额度不足），A9 保持 NOT MEASURED，不用 x86_64 的结果代替。
+
+**实施时机**：#120 的独立审核结论绑定在当前 HEAD 上，所以这个 workflow 要等审核完成、#119 合并，并且 #120 完成基线更新之后，作为新的提交加入；之后需要对新 HEAD 重新审核。
