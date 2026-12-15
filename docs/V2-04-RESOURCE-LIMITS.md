@@ -27,6 +27,7 @@ stops startup.
 | `DOC_PARSE_CPU_SECONDS` | 20 | parser child `RLIMIT_CPU` (POSIX) | 422 `document_too_complex` |
 | `DOC_PARSE_TIMEOUT_SECONDS` | 30 | parser child wall clock, then killed | 422 `document_too_complex` |
 | `API_BODY_MAX_BYTES` | 16 MiB | body of any other `/api/*` request | 413 `upload_too_large` |
+| `DOC_MAX_CHARS` | 1,000,000 | characters extracted from one PDF/DOCX (child stops early; parent also caps the child's stdout at 6 bytes/char + 4 KiB before reading it) | 422 `document_too_large` |
 | `TTS_MAX_CHARS` | 2000 | `TTSReq.text` | 422 (validation) |
 | `TTS_CLOUD_REQUESTS_PER_MINUTE` | 30 | cloud only, per authenticated user, upstream (cache-miss) requests | 429 `tts_rate_limited`, `Retry-After` |
 | `SEGMENT_MAX_CHARS` | 2000 | `SegReq.text`, `SegReq.answer` | 422 (validation) |
@@ -35,8 +36,17 @@ stops startup.
 Fixed body caps (not env-configurable): `/api/assess` = transcribe cap +
 64 KiB; `/api/library/items/{id}/shadowing/attempt` = its existing 10 MiB
 handler cap + 64 KiB; `/api/tts` and `/api/segment` = 64 KiB. If the parser
-child cannot be started at all the route returns 503
-`document_worker_unavailable`.
+child cannot be started (or its parser install is broken) the route returns
+503 `document_worker_unavailable`. If pypdf or python-docx is not installed
+(CORE-only install, V2-R1) it returns 503 with the V2-R1 contract
+`{"code": "dependency_missing", "capability": "document.pdf" | "document.docx"}`
+and no package name or path.
+
+`DOC_MAX_CHARS` = 1,000,000 is roughly a 400-page book of English prose. No
+frontend flow calls `/api/extract-doc` today, and text practice / lesson use
+needs passages, not millions of characters; a whole book is still accepted,
+while the review's 235 KiB DOCX that expanded to 15.1 M CJK characters
+(a 43 MiB response) is refused.
 
 Errors use the existing `detail={"code", "message"}` contract. Unparseable
 documents return 422 `document_unreadable`; transcode/ASR failures return
@@ -117,6 +127,20 @@ the TTS rate limit is cloud-only.
   keys, which resets that identity's window (F8; needs 10,000 accounts).
 - `/api/segment` at 2,000 characters costs up to ~0.5 s CPU and is
   unauthenticated (F9; per-IP limiting above).
+- D3 (delta review): the parser child has no filesystem or network sandbox;
+  it runs with the server user's privileges. It now also gets
+  `RLIMIT_FSIZE` (= the output cap) and `RLIMIT_NOFILE` = 64 on POSIX, but no
+  namespace/seccomp isolation. The parsers do not write files, so this is no
+  regression from in-process parsing.
+- D4 (delta review): commit `65e74e6` added a stray ~160 KB synthetic WAV
+  (named after the worker's JSON config) that `1ba2d4c` removed; it stays in
+  branch history. Whether to squash on merge is an Owner decision; no history
+  was rewritten.
+- D5 (delta review): uvicorn still drains a body sent to a route that never
+  reads it (e.g. `POST /api/transcribe/` gets 405 only after the whole body
+  is drained), because the cap only fires when the app reads. Bandwidth
+  only, no memory; a reverse-proxy body limit (#106 Caddy `max_size`) covers
+  it in deployment.
 - PDF CPU bombs inside the page cap (complex content streams) are bounded by
   the child's CPU/wall-clock limits only.
 - The in-process limiter and both slots are per process; a multi-worker
@@ -137,6 +161,16 @@ commit after the `origin/main` merge on this branch.
 | F7 NOTE Unicode digits, typos | ASCII-only digits; unknown `LANGUAGE_AI_LIMIT_*` fails fast | `test_f7_*` |
 | F10 NOTE slot release coverage | (behaviour already correct) | `test_f10_*` |
 | F6, F8, F9 NOTE | documented above as known-unfixed | — |
+
+Delta review of `1ba2d4c` (APPROVE-FOR-MERGE-CANDIDATE with 2 MINOR):
+
+| Finding | Status | Regression test |
+|---|---|---|
+| D1 MINOR child output unbounded | fixed: `DOC_MAX_CHARS` in the child, UTF-8 JSON, stdout/stderr to temp files, parent rejects stdout over the byte cap before reading it, `RLIMIT_FSIZE` on the child | `test_d1_*` (CJK DOCX → 422 `document_too_large`, server RSS flat) |
+| D2 MINOR missing parser reported as unreadable | fixed: 503 `dependency_missing` + capability; broken transitive import → 503 `document_worker_unavailable` | `test_d2_*` (real child with the import blocked) |
+| D3 NOTE no FS sandbox | partly: `RLIMIT_FSIZE`, `RLIMIT_NOFILE`; rest known-unfixed | `test_d3_*` |
+| D4 NOTE stray WAV in history | Owner decision | — |
+| D5 NOTE drain on non-reading routes | known-unfixed | — |
 
 Route inventory for the default body cap (F3): the only multipart uploads
 are `/api/transcribe`, `/api/assess`, `/api/extract-doc` and the shadowing

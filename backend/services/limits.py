@@ -25,6 +25,7 @@ from fastapi import HTTPException, UploadFile
 # Re-exported: these names were public here before the r1 review moved
 # document parsing into an isolated child process.
 from services.document_worker import (  # noqa: F401
+    DocumentDependencyMissing,
     DocumentLimitError,
     DocumentWorkerUnavailable,
     check_docx_archive,
@@ -51,6 +52,7 @@ class ResourceLimits:
     doc_parse_cpu_seconds: int = 20
     doc_parse_timeout_seconds: int = 30
     api_body_max_bytes: int = 16 * MIB
+    doc_max_chars: int = 1_000_000
     tts_max_chars: int = 2000
     tts_cloud_requests_per_minute: int = 30
     segment_max_chars: int = 2000
@@ -70,6 +72,7 @@ _CEILINGS = {
     "doc_parse_cpu_seconds": 600,
     "doc_parse_timeout_seconds": 900,
     "api_body_max_bytes": 512 * MIB,
+    "doc_max_chars": 50_000_000,
     "tts_max_chars": 20_000,
     "tts_cloud_requests_per_minute": 10_000,
     "segment_max_chars": 20_000,

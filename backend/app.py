@@ -562,13 +562,13 @@ def _extract_doc_text(raw: bytes, filename: str) -> str:
         raw, ext, pdf_max_pages=limits.pdf_max_pages,
         docx_max_uncompressed=limits.docx_max_uncompressed_bytes,
         memory_bytes=limits.doc_parse_memory_bytes, cpu_seconds=limits.doc_parse_cpu_seconds,
-        timeout_seconds=limits.doc_parse_timeout_seconds,
+        timeout_seconds=limits.doc_parse_timeout_seconds, max_chars=limits.doc_max_chars,
     )
 
 
 _DOC_LIMIT_MESSAGES = {
     "document_too_many_pages": "PDF 页数超过上限。",
-    "document_too_large": "文档解压后的内容过大。",
+    "document_too_large": "文档内容过大（解压后或提取出的文字超出上限）。",
     "document_too_complex": "文档过于复杂，超出解析资源上限。",
 }
 
@@ -593,6 +593,8 @@ async def api_extract_doc(
         raise resource_limits.document_busy()
     try:
         text = await run_in_threadpool(_extract_doc_text, raw, name)
+    except resource_limits.DocumentDependencyMissing as err:  # CORE-only install
+        raise HTTPException(status_code=503, detail=err.detail()) from err
     except resource_limits.DocumentWorkerUnavailable as err:
         log.error("extract-doc: %s", err)
         raise resource_limits.limit_error(
