@@ -7,7 +7,8 @@
 | PR | 最终 HEAD | 审核轮次与结论 | 未关闭项 | CI（最新一轮，`filter=latest`） | 状态 |
 |---|---|---|---|---|---|
 | #118 V2-11/P-1 | `731b12b03572a9d551556a1bfc7269ac6cd0809f` | 2442300：APPROVE（3 MINOR）→ 731b12b 增量复审：**APPROVE**，3 个 MINOR 已关闭 | NOTE（Mieterin / gute 词形；version 校验宽松；FIFO 路径） | 17/17 success，五个浏览器项目都是 11 passed / 1 个设计性 skip（首轮有两个 job 因基础设施失败：Docker Hub 502 和 apt 签名失效，只重跑了失败的 job） | **合并候选**，Draft |
-| #119 V2-04 | `ac00bd9912520fdd0697985d2c51fa99f236b780` | e604acb：CHANGES-REQUIRED（F1 BLOCKER DOCX 内存放大、F2 MAJOR 加密 PDF 页数）→ 1ba2d4c：APPROVE（D1/D2 MINOR）→ ac00bd9：**APPROVE**，0 MINOR | NOTE：N1 孤立代理字符返回的错误码；N2 子进程只设了 soft rlimit；D3 没有进程沙箱；**D4 误提交的 WAV 仍在 65e74e6 的历史中**；D5 不读取请求体的路由仍会把 body 读完 | 17/17 success，首次运行即通过 | **合并候选**，Draft；**WAV 的处理方式需要 Owner 决定** |
+| #119 V2-04（**已被 #121 取代**，不合并） | `ac00bd9912520fdd0697985d2c51fa99f236b780` | e604acb：CHANGES-REQUIRED（F1 BLOCKER DOCX 内存放大、F2 MAJOR 加密 PDF 页数）→ 1ba2d4c：APPROVE（D1/D2 MINOR）→ ac00bd9：**APPROVE**，0 MINOR | NOTE：N1 孤立代理字符返回的错误码；N2 子进程只设了 soft rlimit；D3 没有进程沙箱；**D4 误提交的 WAV 仍在 65e74e6 的历史中**；D5 不读取请求体的路由仍会把 body 读完 | 17/17 success，首次运行即通过 | **合并候选**，Draft；**WAV 的处理方式需要 Owner 决定** |
+| **#121** V2-04（干净历史，替换 #119） | `80f41c5e935f234fc04acd69f09c117a6629a5b9` | 树与 ac00bd9 逐字节相同（`b258778`）；3 个提交的 patch-id 与源提交一致；线性历史，没有合并提交；任何提交都不含 WAV → **APPROVE**（0 新发现） | 沿用 #119 的 NOTE N1、N2、D3、D5；D4 已解决 | 17/17 success，首次运行即通过 | **合并候选**，Draft |
 | #120 V2-R1 | `2d0945303a0e09dab08eef96eb232f7b690d0bff` | **有条件 APPROVE**（4 MINOR） | 4 个 MINOR；需要 #119 先合并，再重新合并 #119 的最终 HEAD、更新基线、核对净差异，然后复审 | 旧 HEAD 上 mobile-webkit 失败（#114 之前的 Speaking 溢出），**不再接受** | 等待 #119 合并 |
 
 ## 本地测试证据（Python 3.12 全量 venv，PG16，CI 环境变量）
@@ -28,5 +29,5 @@
 
 ## 下一步
 
-1. Owner 决定 WAV 的处理方式（squash 合并、换一个干净的分支、或者登记为例外），然后决定是否合并 #119 和 #118。**审核者不合并，协调者也不合并。**
-2. #119 合并后，#120 要合并 main（包含 #119 的最终 HEAD），修复 4 个 MINOR 并接入 `DocumentDependencyMissing`，加入 A7/A9 的 workflow（14 号 §9.3），然后对新 HEAD 做独立复审，并重跑五项必需检查和五个浏览器项目。
+1. Owner 已选择干净的替换分支（#121）。是否合并 #121 和 #118、是否关闭 #119，由 Owner 决定。**审核者不合并，协调者也不合并。**
+2. #121 合并后，#120 要合并 main（包含 #119 的最终 HEAD），修复 4 个 MINOR 并接入 `DocumentDependencyMissing`，加入 A7/A9 的 workflow（14 号 §9.3），然后对新 HEAD 做独立复审，并重跑五项必需检查和五个浏览器项目。
