@@ -1,5 +1,53 @@
 # HANDOFF — V2 独立审核通道（Claude → Codex / 协调者）
 
+## 当前交接：Phase IV（2026-12-15）
+
+```text
+TASK      LAP-V2-DESIGN / Phase IV Architecture Consolidation & Implementation Readiness
+ROLE      Claude (independent author; not the #116 author)
+STATE     TESTED-AS-DOCUMENT (documents only; nothing executed against real environments)
+BASE      main 1fcaac9c1afb2710c8ba85a917a366feacb318d7 (unchanged)
+REVIEWED  #116 codex/v2-master-design @ 57185541dfe8133e36ecb0c827b5c3ad1d37db59 (unchanged; no newer codex/* push)
+BRANCH    claude/v2-independent-review → Draft #117 (not merged)
+```
+
+### 已完成的设计
+
+| 文件 | 内容 |
+|---|---|
+| `13-ADR.md` | ADR-R-01 按功能移植 B 系列，0010–0013 保持冻结，新迁移 ≥0015 由 #115 分配，清理 worker 不使用 BYPASSRLS（queue 表加逐租户事务，`lap_worker` NOBYPASSRLS）；ADR-R-02 保留 #106，以签名信任链作为 Release Activation 的阻塞项；ADR-R-03 CORE / LOCAL AI / PROVIDERS（PROPOSED） |
+| `09` §6 | SEC-07 细化为 F1–F8：信任锚和自举、root 执行面清零（含 unit 文件来源）、完整制品校验（含 venv）、preflight 降权、回滚校验、安全解包、降级防护、去除生产环境中的测试钩子；新增证据 E11–E16；哨兵式回归测试 |
+| `07` | Oracle 官方额度（由 ChatGPT 外部核验）、9 项准入、E1 单机故障、E2 回收、E3 账号终止的恢复方案，以及 L1–L4 备份 |
+| `14-CORE-RUNTIME-IMPL-SPEC.md` | C1–C7 文件级改动、requirements 拆分、守护测试、CI 矩阵（全量 job 不过滤，`audit_skips` 零容忍）、A1–A9 指标 |
+| `15-UNIFIED-ROADMAP.md` | P0–P4；Codex 的 V2-01…16 为主 ID，V2-R / P-x / F-x 归并到主 ID 下 |
+| `12` §4 | 复查结果：Codex 没有新的推送；R2 和 R3 已关闭 |
+
+### 等待 Codex 恢复
+
+- 推送此前报告的 8 项成果（12 号 §0），之后逐项执行 12 号矩阵。
+- 按 ADR-R-01 修订 DELIVERY V2-03，按 ADR-R-02 修订 ARCHITECTURE 中“交付制品”一段。
+- 对 #106 做独立安全复核，范围包括 SEC-07 的 F1–F8。
+
+### 外部验证阻塞
+
+- Oracle 的实际账户资源、商业使用条款、账号终止后的数据保留期（UNVERIFIED-ACCOUNT）。
+- 大陆免费计算资源和 ICP 备案（01 号全部 UNVERIFIED）。
+- 现有 ruleset 是否覆盖 `.github/workflows/`（F1 的前提）。
+- 离线 attestation 校验流程，以及 aarch64 上带沙箱执行 preflight，都需要在一次性 VM 中实测。
+- Codex 运行环境的配置；两个测试分支需要 Owner 在 GitHub 网页上删除。
+
+### 可以立即实施（只需 #115 分配分支）
+
+1. V2-01（#114）
+2. V2-04 / SEC-01…04
+3. V2-R1 第 1–5 步
+4. V2-11 / P-1
+5. V2-03 分配迁移编号，然后实施 P-2
+
+---
+
+## 历史交接：Phase II
+
 ```text
 TASK      LAP-V2-DESIGN / independent review lane (Phase I cross-review, partial)
 ROLE      Claude (independent author; not the #116 author)

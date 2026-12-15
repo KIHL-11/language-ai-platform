@@ -68,4 +68,4 @@ Owner 裁决：R2 = 按功能移植，0010–0013 保持冻结，新迁移从 00
 | P4-3 CORE runtime implementation spec | DONE | `14-CORE-RUNTIME-IMPL-SPEC.md` |
 | P4-4 Unified roadmap P0–P4 | DONE (Codex V2-01..16 as primary IDs) | `15-UNIFIED-ROADMAP.md` |
 | P4-5 Reconciliation re-check of #116 | DONE (no new Codex push; 8 items WAITING-EXTERNAL-INPUT) | `12-RECONCILIATION-MATRIX.md` |
-| P4-6 Final checkpoint (#117, #115, HANDOFF) | PENDING | `HANDOFF.md` |
+| P4-6 Final checkpoint (#117, #115, HANDOFF) | DONE | `HANDOFF.md` |
