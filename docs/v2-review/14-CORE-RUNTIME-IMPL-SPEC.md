@@ -78,7 +78,7 @@
 | A1 | 全量依赖解析不变 | `pip install --dry-run --report` 的包名和版本集合在改动前后相同 | x86_64 和 aarch64 |
 | A2 | 全量测试 | 通过数 ≥ 实施前的基线（实施时重新测量并写明环境；参考 #116：706 passed / 356 skipped，无 PG；有 PG 的 CI 以 `audit_skips` 为准），0 failed，没有新增 skip | required CI |
 | A3 | core 测试 | 0 failed，0 skipped；取消选择的数量 = marker 集合 | core job |
-| A4 | core venv 体积 | ≤ 120 MB（实测 63 MB，加上 numpy、pypdf、docx 等之后需要复测） | 两种架构 |
+| A4 | core venv 体积（只含运行时依赖，含 pip） | **≤ 160 MB**（Owner 于 2026-12-15 从 120 MB 放宽。依据：#120 实测 149 MB，其中 numpy 和 numpy.libs 占 64 MB；numpy 保留在 CORE，不改为延迟导入） | 两种架构 |
 | A5 | 空载 RSS | core ≤ 160 MB（10 号 lite 为 114 MB） | uvicorn，单 worker，启动后 30 秒 |
 | A6 | 轻负载 RSS | core 在 100 次轻请求（50 次 IPA、50 次分词）之后 ≤ 300 MB（10 号为 219 MB） | 同上 |
 | A7 | 冷启动 | core 从 `systemctl start` 到 `/api/health` 返回 200 ≤ 5 秒（**新指标，需要实测确定基线**） | Oracle 规格的 2 OCPU VM 或同等规格的 CI runner |

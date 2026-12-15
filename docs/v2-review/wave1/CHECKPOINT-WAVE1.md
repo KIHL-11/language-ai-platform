@@ -32,7 +32,7 @@
 | A1 | PASS（CPU index 85 个包，默认 PyPI 104 个包，前后的 name==version 集合相同） |
 | A2 | PASS |
 | A3 | PASS |
-| **A4** | **FAIL**：core venv 149 MB，阈值 ≤ 120 MB（numpy 占 64 MB）。**需要 Owner 决定**：放宽阈值，还是把 numpy 移出 core（需要把 `embedder.py` 和 `retriever.py` 的 numpy 改成延迟导入） |
+| **A4** | **PASS（阈值已调整）**：core venv 149 MB。Owner 于 2026-12-15 把阈值从 ≤ 120 MB 放宽到 **≤ 160 MB**；numpy（64 MB）保留在 CORE，代码不变。aarch64 上的值 NOT MEASURED |
 | A5 | PASS，空载 RSS 87.4 MB |
 | A6 | PASS，100 次请求后 RSS 270.0 MB |
 | A7 | NOT MEASURED（参考：uvicorn 启动到 health 返回 0.88 s） |
