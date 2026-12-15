@@ -59,3 +59,18 @@ Codex 在协调线程中报告已完成以下成果。在 `5718554` 的 31 个�
 - **R2**（B 系列移植还是对齐）：Owner 或 ChatGPT 裁决。
 - **R3**（#106 是否先修 SEC-07 再被继承）：建议在 #106 的 Codex review 范围中加入 SEC-07。
 - 其余项属于一致或互补，可以在 Codex 恢复后按本表合并进 DELIVERY。
+
+## 4. Phase IV 复查（2026-12-15）
+
+**核验对象**
+- #116 head 仍为 `57185541dfe8133e36ecb0c827b5c3ad1d37db59`，changed_files=9，最后更新时间 2026-12-13T14:12:17Z。
+- 63 个 `codex/*` 远程分支中，最新的提交就是 `5718554`（2026-12-13）。其次是 `1ad910c`（2026-11-09），早于 V2 工作。
+
+**结论**：Codex **没有推送**后续成果。§0 中的 8 项（AI Gateway、Database Architecture、PostgreSQL Validation、China/Global Free Deployment、Learning Engine、54 项技术债、Cost Model、Interactive UI Prototype）保持 **WAITING-EXTERNAL-INPUT**。Claude 没有重写其中任何一项，只在 15 号中预留了挂靠的 ID：V2-14、V2-13、V2-R7、V2-08、V2-07、V2-15。
+
+**R2 和 R3 的裁决**（Owner，Phase IV）：
+- R2 → ADR-R-01：按功能移植，不使用 BYPASSRLS。
+- R3 → ADR-R-02：保留 #106，以 SEC-07 的 F1–F8 作为 Release Activation 的阻塞项。
+- 两个冲突都已关闭。Codex 的 DELIVERY V2-03 和 ARCHITECTURE“交付制品”一段需要按这两条 ADR 修订，等 Codex 恢复后处理，Claude 不修改 Codex 的分支。
+
+**绑定**：本矩阵的全部结论只针对 #116 @ `5718554` 和 main @ `1fcaac9`。任何一方的 HEAD 变化后，都需要重新执行本矩阵。
