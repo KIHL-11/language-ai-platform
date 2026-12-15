@@ -201,12 +201,114 @@ def test_malformed_fixture_is_rejected(tmp_path, name):
         SyntheticFixtureDictionaryProvider(_write(tmp_path, _mutations()[name]))
 
 
-def test_oversized_fixture_is_rejected_before_parsing(tmp_path):
+def _valid_oversized_fixture(tmp_path, size: int):
+    payload = _payload()
+    payload["entries"][0]["senses"][0]["examples"] = ["x" * 150] * 5
+    text = json.dumps(payload, ensure_ascii=False)
     path = tmp_path / "fixture.json"
-    path.write_bytes(b" " * (MAX_FIXTURE_BYTES + 1))
+    path.write_text(text + " " * (size - len(text.encode("utf-8"))), encoding="utf-8")
+    return path
 
-    with pytest.raises(SyntheticFixtureError):
+
+def test_oversized_valid_json_is_rejected_without_reading_it(tmp_path, monkeypatch):
+    path = _valid_oversized_fixture(tmp_path, 1024 * 1024)
+    opened = []
+    real_open = type(path).open
+    monkeypatch.setattr(type(path), "open", lambda self, *a, **k: opened.append(self) or real_open(self, *a, **k))
+
+    with pytest.raises(SyntheticFixtureError, match="larger than the allowed size"):
         SyntheticFixtureDictionaryProvider(path)
+    assert opened == []
+
+
+def test_read_is_bounded_even_if_the_file_grows_after_stat(tmp_path, monkeypatch):
+    """A file larger than its stat() size (growing, or a FIFO) is read at most
+    MAX + 1 bytes before rejection, so memory stays bounded."""
+
+    path = _valid_oversized_fixture(tmp_path, 1024 * 1024)
+    real_stat = type(path).stat
+    real_open = type(path).open
+    read_sizes = []
+
+    class SmallStat:
+        st_size = 10
+
+    class CountingHandle:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+        def read(self, size=-1):
+            data = self._handle.read(size)
+            read_sizes.append(len(data))
+            return data
+
+    monkeypatch.setattr(type(path), "stat", lambda self, **k: SmallStat() if self == path else real_stat(self, **k))
+    monkeypatch.setattr(type(path), "open", lambda self, *a, **k: CountingHandle(real_open(self, *a, **k)))
+
+    with pytest.raises(SyntheticFixtureError, match="larger than the allowed size"):
+        SyntheticFixtureDictionaryProvider(path)
+    assert read_sizes and sum(read_sizes) <= MAX_FIXTURE_BYTES + 1
+
+
+def test_duplicate_json_keys_are_rejected(tmp_path):
+    text = SYNTHETIC_FIXTURE_PATH.read_text(encoding="utf-8")
+    licence_line = '"license": "CC0-1.0 (synthetic test data, not a real dictionary)",'
+    assert licence_line in text
+    path = tmp_path / "fixture.json"
+    path.write_text(
+        text.replace(licence_line, '"license": "CC-BY-SA-4.0",\n  ' + licence_line), encoding="utf-8"
+    )
+
+    with pytest.raises(SyntheticFixtureError, match="duplicate JSON keys"):
+        SyntheticFixtureDictionaryProvider(path)
+
+
+@pytest.mark.parametrize(
+    "name,content",
+    [
+        ("invalid utf-8", b'{"fixture": "\xff\xfe"}'),
+        ("truncated json", SYNTHETIC_FIXTURE_PATH.read_bytes()[:500]),
+        ("not json", b"not a fixture"),
+        ("deep nesting", b"[" * 32000 + b"]" * 32000),
+        ("huge integer", b'{"version": ' + b"9" * 5000 + b"}"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_unreadable_content_fails_with_the_fixture_error_only(tmp_path, name, content):
+    path = tmp_path / "secret-location" / "fixture.json"
+    path.parent.mkdir()
+    path.write_bytes(content)
+
+    with pytest.raises(SyntheticFixtureError) as caught:
+        SyntheticFixtureDictionaryProvider(path)
+    assert "secret-location" not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory"])
+def test_missing_or_unreadable_path_fails_without_leaking_it(tmp_path, kind):
+    path = tmp_path / "secret-location" / "fixture.json"
+    if kind == "directory":
+        path.mkdir(parents=True)
+
+    with pytest.raises(SyntheticFixtureError, match="could not be read") as caught:
+        SyntheticFixtureDictionaryProvider(path)
+    assert "secret-location" not in str(caught.value)
+
+
+def test_returned_entries_cannot_mutate_the_provider():
+    fixture = SyntheticFixtureDictionaryProvider()
+    fixture.entries[0].senses[0].translations["de"] = ("x",)
+    fixture.lookup("en", "run", "")[0].senses[0].translations["de"] = ("y",)
+
+    assert fixture.lookup("en", "run", "")[0].senses[0].translations["de"] == ("laufen", "rennen")
+    assert fixture.canonical_digest() == CANONICAL_DIGEST
 
 
 # --- behaviour through the shared DictionaryService (from #83 B-3A) ----------

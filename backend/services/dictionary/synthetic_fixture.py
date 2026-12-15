@@ -116,13 +116,37 @@ def _sense(raw: object, language: str, field: str) -> ProviderSense:
     )
 
 
-def load_fixture_payload(path: Path = SYNTHETIC_FIXTURE_PATH) -> dict:
-    """Read and size-check the fixture file; the caller validates its shape."""
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise SyntheticFixtureError("Synthetic fixture has duplicate JSON keys")
+    return dict(pairs)
 
-    data = path.read_bytes()
+
+def load_fixture_payload(path: Path = SYNTHETIC_FIXTURE_PATH) -> dict:
+    """Read at most the size limit, then parse; the caller validates the shape.
+
+    Every unreadable or malformed input surfaces as ``SyntheticFixtureError``
+    with a fixed message that never includes the path or the file content.
+    """
+
+    try:
+        if path.stat().st_size > MAX_FIXTURE_BYTES:
+            raise SyntheticFixtureError("Synthetic fixture is larger than the allowed size")
+        with path.open("rb") as handle:
+            data = handle.read(MAX_FIXTURE_BYTES + 1)
+    except OSError:
+        raise SyntheticFixtureError("Synthetic fixture could not be read") from None
     if len(data) > MAX_FIXTURE_BYTES:
         raise SyntheticFixtureError("Synthetic fixture is larger than the allowed size")
-    return json.loads(data.decode("utf-8"))
+    try:
+        payload = json.loads(data.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except SyntheticFixtureError:
+        raise
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # ValueError covers JSONDecodeError and the integer digit limit.
+        raise SyntheticFixtureError("Synthetic fixture is not valid UTF-8 JSON") from None
+    return payload
 
 
 class SyntheticFixtureDictionaryProvider:
@@ -198,7 +222,7 @@ class SyntheticFixtureDictionaryProvider:
 
     @property
     def entries(self) -> tuple[ProviderEntry, ...]:
-        return tuple(self._entries)
+        return tuple(_with_match_kind(entry, entry.match_kind) for entry in self._entries)
 
     def lookup(self, language: str, surface: str, sentence: str) -> list[ProviderEntry]:
         matches = self._index.get((language, normalize_lexical(surface)), [])
@@ -254,7 +278,16 @@ def _with_match_kind(entry: ProviderEntry, match_kind: str) -> ProviderEntry:
         source_url=entry.source_url,
         source_name=entry.source_name,
         license=entry.license,
-        senses=entry.senses,
+        # Fresh sense objects with copied translation dicts, so a caller that
+        # mutates a returned entry cannot change the provider's own data.
+        senses=tuple(
+            ProviderSense(
+                definition=sense.definition,
+                examples=sense.examples,
+                translations=dict(sense.translations),
+            )
+            for sense in entry.senses
+        ),
         forms=entry.forms,
         pronunciations=entry.pronunciations,
         match_kind=match_kind,
