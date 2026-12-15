@@ -31,7 +31,7 @@
 1. **不合并叠加栈。** 5 个 PR 保持 Draft，作为历史证据保留。关闭需要 Owner 决定，本轮不关闭。
 2. **按能力移植到新分支**：从最新 main 开新分支，以 cherry-pick 或手工移植净差的方式进行，每个新分支对应一个 V2 任务 ID，原 PR 链接写进 PR 描述。
    - **P-1**（独立，可先做）：B3 的合成词典 fixture 和 `dictionary/cloud.py` → 对应 V2-11 / DQ-02 首次 staging。
-   - **P-2**：B1 → V2-04。先做出 runbook:96 的角色决定（建议采用独立维护角色 `lap_maintenance`，带 BYPASSRLS，NOLOGIN 由 owner 授权，只供 worker 的 systemd 单元使用；不交给应用运行时）。迁移改为 `0015_library_media_cleanup_worker`，并加入 `PHASE15_ALLOWED` 和 manifest。
+   - **P-2**：B1 → V2-04。先做出 runbook:96 的角色决定（**已被 ADR-R-01 取代**：不使用 BYPASSRLS，改为 queue 表加逐租户事务（13 号））。迁移改为 `0015_library_media_cleanup_worker`，并加入 `PHASE15_ALLOWED` 和 manifest。
    - **P-3**：B2 → V2-05 的多设备进度。会话和 CSRF 接入在 main 的现有实现上重做。
    - **P-4**：B4，在 P-1 之后。
    - **P-5**：B5 合并进 V2-R5，作为 SRS 事件模型的一部分，只做一次迁移。
