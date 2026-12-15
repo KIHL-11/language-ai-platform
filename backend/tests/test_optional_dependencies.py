@@ -185,6 +185,9 @@ def test_upstream_exception_names_stay_on_app_without_the_packages(monkeypatch):
     assert isinstance(rejected, app_module.ClientError)
     assert issubclass(app_module.NoAudioReceived, app_module.EdgeTTSException)
     assert issubclass(app_module.WebSocketError, app_module.EdgeTTSException)
+    # Resolving a later name must not replace a shared base already handed out.
+    assert issubclass(app_module.NoAudioReceived, app_module.EdgeTTSException)
+    assert issubclass(app_module.ClientResponseError, app_module.ClientError)
     assert app_module.NoAudioReceived is edge.NoAudioReceived
     with pytest.raises(AttributeError):
         app_module.not_an_edge_tts_name

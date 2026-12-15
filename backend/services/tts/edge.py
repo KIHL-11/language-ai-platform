@@ -37,7 +37,11 @@ class _ProviderNotInstalled(Exception):
 
 def _placeholder(name: str) -> type:
     base_name = _EXCEPTIONS[name][2]
-    base = __getattr__(base_name) if base_name else _ProviderNotInstalled
+    if base_name is None:
+        base = _ProviderNotInstalled
+    else:
+        # The cached base, so every placeholder shares one EdgeTTSException / ClientError.
+        base = globals()[base_name] if base_name in globals() else __getattr__(base_name)
     return type(name, (base,), {"__module__": __name__, "__qualname__": name})
 
 
