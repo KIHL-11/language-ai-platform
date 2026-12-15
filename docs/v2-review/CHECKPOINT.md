@@ -56,3 +56,16 @@ Draft PR: #117 (docs only; links #115, #116). Owner-accepted baseline: main `1fc
 | P3-5 Core runtime split + isolated feasibility | DONE (x86_64 measured; aarch64 and model-weight RSS pending) | `10-CORE-RUNTIME-SPLIT.md` |
 | P3-6 #81–#85 audit | DONE | `11-P8-STACK-AUDIT.md` |
 | P3-7 Cross-agent reconciliation matrix | DONE (vs codex/v2-master-design @ 5718554; 2 conflicts R2, R3) | `12-RECONCILIATION-MATRIX.md` |
+
+## Phase IV — Architecture Consolidation & Implementation Readiness（2026-12-15）
+
+Owner 裁决：R2 = 按功能移植，0010–0013 保持冻结，新迁移从 0015 起由 #115 分配，不直接批准 BYPASSRLS；R3 = 保留 #106 架构，SEC-07 列为真实环境 Release Activation 的阻塞项。
+
+| Task | Status | Output |
+|---|---|---|
+| P4-1 ADRs (R2, R3, CORE split) | PENDING | `13-ADR.md`, refinement of `09` |
+| P4-2 Oracle profile update + recovery | DONE | `07-ORACLE-ARM64-PROFILE.md` §1, §4, §6, §7 |
+| P4-3 CORE runtime implementation spec | PENDING | `14-CORE-RUNTIME-IMPL-SPEC.md` |
+| P4-4 Unified roadmap P0–P4 | PENDING | `15-UNIFIED-ROADMAP.md` |
+| P4-5 Reconciliation re-check of #116 | PENDING | `12-RECONCILIATION-MATRIX.md` |
+| P4-6 Final checkpoint (#117, #115, HANDOFF) | PENDING | `HANDOFF.md` |
