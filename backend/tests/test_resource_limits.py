@@ -750,7 +750,8 @@ def test_f1_worker_child_gets_no_credentials(monkeypatch):
 
     def capture(command, **kwargs):
         seen.update(kwargs)
-        return subprocess.CompletedProcess(command, 0, b'{"ok": true, "text": "x"}', b"")
+        kwargs["stdout"].write(b'{"ok": true, "text": "x"}')
+        return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-not-a-key")
     monkeypatch.setattr(document_worker, "_run_child", capture)
@@ -909,6 +910,7 @@ def test_r1_new_limit_defaults():
     assert limits.doc_parse_cpu_seconds == 20
     assert limits.doc_parse_timeout_seconds == 30
     assert limits.api_body_max_bytes == 16 * MIB
+    assert limits.doc_max_chars == 1_000_000
 
 
 @pytest.mark.parametrize(
@@ -947,3 +949,160 @@ def test_f10_asr_slot_released_after_whisper_failure(monkeypatch):
     ).status_code == 500
     assert app_module.ASR_SLOT.try_acquire()
     app_module.ASR_SLOT.release()
+
+
+# ------------------------------------------- delta review (D1, D2, D3) ---
+
+
+def _cjk_docx(chars: int, per_paragraph: int = 2000) -> bytes:
+    """Reviewer's D1 shape: a small upload that expands into millions of CJK
+    characters (3 bytes each in UTF-8, 6 as ASCII-escaped JSON)."""
+    run = "汉" * per_paragraph
+    element = f"<w:p><w:r><w:t>{run}</w:t></w:r></w:p>".encode("utf-8")
+    return _amplifying_docx_bytes(element * (chars // per_paragraph))
+
+
+def _amplifying_docx_bytes(body: bytes) -> bytes:
+    import docx
+
+    base = io.BytesIO()
+    docx.Document().save(base)
+    source = zipfile.ZipFile(io.BytesIO(base.getvalue()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = data.replace(b"<w:body>", b"<w:body>" + body, 1)
+            target.writestr(item.filename, data)
+    return out.getvalue()
+
+
+@MODES
+def test_d1_small_upload_expanding_to_huge_text_is_rejected(monkeypatch, mode):
+    # Before: a 235 KiB DOCX returned 15.1 M characters (43 MiB response).
+    _use_mode(monkeypatch, mode)
+    sample = _cjk_docx(3_000_000)
+    assert len(sample) < 1 * MIB
+    before = _peak_rss_mib() if sys.platform.startswith("linux") else 0
+
+    response = client.post(
+        "/api/extract-doc", files={"doc": ("cjk.docx", sample, "application/octet-stream")}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "document_too_large"
+    assert len(response.content) < 4096
+    if sys.platform.startswith("linux"):
+        assert _peak_rss_mib() - before < 64
+
+
+def test_d1_text_at_the_cap_is_still_returned(monkeypatch):
+    from dataclasses import replace
+
+    _use_mode(monkeypatch, "personal")
+    monkeypatch.setattr(
+        app_module, "RESOURCE_LIMITS", replace(app_module.RESOURCE_LIMITS, doc_max_chars=4001)
+    )
+    ok = client.post(
+        "/api/extract-doc",
+        files={"doc": ("ok.docx", _cjk_docx(4000), "application/octet-stream")},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["chars"] == 4000 + 1  # two paragraphs joined by one newline
+    over = client.post(
+        "/api/extract-doc",
+        files={"doc": ("big.docx", _cjk_docx(6000), "application/octet-stream")},
+    )
+    assert over.json()["detail"]["code"] == "document_too_large"
+
+
+def test_d1_parent_refuses_oversized_child_output_without_reading_it(monkeypatch):
+    from services import document_worker
+
+    read_attempts = []
+
+    def flood(command, **kwargs):
+        stdout = kwargs["stdout"]
+        stdout.write(b'{"ok": true, "text": "' + b"a" * (6 * 10 + 4096) + b'"}')
+        original_read = stdout.read
+        stdout.read = lambda *a: read_attempts.append(a) or original_read(*a)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(document_worker, "_run_child", flood)
+    with pytest.raises(document_worker.DocumentLimitError, match="document_too_large"):
+        document_worker.run_extraction(
+            b"%PDF", ".pdf", pdf_max_pages=1, docx_max_uncompressed=1,
+            memory_bytes=1, cpu_seconds=1, timeout_seconds=1, max_chars=10,
+        )
+    assert read_attempts == []
+
+
+def _block_import_in_child(monkeypatch, module: str):
+    """Run the real child, with ``module`` made unimportable inside it."""
+    from services import document_worker
+
+    code = (
+        "import runpy, sys; sys.modules[%r] = None; "
+        "runpy.run_module('services.document_worker', run_name='__main__')" % module
+    )
+    monkeypatch.setattr(document_worker, "_CHILD_ARGS", ("-E", "-s", "-c", code))
+
+
+@pytest.mark.parametrize(
+    ("name", "payload", "module", "capability"),
+    [
+        ("a.pdf", lambda: _pdf_bytes(1), "pypdf", "document.pdf"),
+        ("a.docx", lambda: _docx_bytes("hello"), "docx", "document.docx"),
+    ],
+)
+@MODES
+def test_d2_missing_parser_library_is_503_dependency_missing(
+    monkeypatch, mode, name, payload, module, capability
+):
+    _use_mode(monkeypatch, mode)
+    _block_import_in_child(monkeypatch, module)
+    response = client.post(
+        "/api/extract-doc", files={"doc": (name, payload(), "application/octet-stream")}
+    )
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "dependency_missing"
+    assert detail["capability"] == capability
+    body_without_capability = response.text.replace(capability, "")
+    assert module not in body_without_capability and "/" not in response.text
+
+
+def test_d2_unknown_capability_from_worker_is_not_trusted(monkeypatch):
+    from services import document_worker
+
+    def lie(command, **kwargs):
+        kwargs["stdout"].write(b'{"ok": false, "code": "dependency_missing", "capability": "/etc"}')
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(document_worker, "_run_child", lie)
+    with pytest.raises(document_worker.DocumentWorkerUnavailable):
+        document_worker.run_extraction(
+            b"%PDF", ".pdf", pdf_max_pages=1, docx_max_uncompressed=1,
+            memory_bytes=1, cpu_seconds=1, timeout_seconds=1,
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_FSIZE needs the POSIX resource module")
+def test_d3_child_cannot_write_files_past_the_output_cap(tmp_path):
+    from pathlib import Path
+
+    backend = Path(app_module.__file__).resolve().parent
+    code = (
+        "from services.document_worker import _apply_rlimits\n"
+        "_apply_rlimits(512 << 20, 20, 1024)\n"
+        f"out = open({str(tmp_path / 'big.bin')!r}, 'wb', buffering=0)\n"
+        "written = 0\n"
+        "while written < 4096:\n"
+        "    written += out.write(b'x' * (4096 - written))\n"  # 2nd write: EFBIG
+    )
+    result = subprocess.run(
+        [sys.executable, "-E", "-s", "-c", code], cwd=backend, capture_output=True, timeout=60
+    )
+    assert result.returncode != 0  # SIGXFSZ or "File too large"
+    assert (tmp_path / "big.bin").stat().st_size <= 1024
