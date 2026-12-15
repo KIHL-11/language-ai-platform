@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from services.media.extractor import extract_media
+from services.runtime.optional import OptionalDependencyMissing
 from services.schemas.lesson import SourceLanguage
 from services.auth.identity import (
     DeploymentMode,
@@ -38,6 +39,14 @@ MEDIA = BASE / "media"
 FRONTEND_DIST = BASE.parent / "frontend" / "dist"
 MEDIA.mkdir(exist_ok=True)
 app = FastAPI(title="英语听说训练器")
+
+
+@app.exception_handler(OptionalDependencyMissing)
+async def optional_dependency_missing(_request: Request, exc: OptionalDependencyMissing):
+    """A CORE-only install lacks this feature's package: stable 503, no stack trace."""
+    return JSONResponse(status_code=503, content={"detail": exc.detail()})
+
+
 from services.auth.browser import BrowserSessionBoundary, router as account_router
 app.include_router(account_router,prefix='/api')
 app.add_middleware(
