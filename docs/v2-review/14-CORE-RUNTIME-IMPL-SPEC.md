@@ -1,0 +1,107 @@
+# 14 — CORE Runtime 实施规格（可直接交给开发 Agent）
+
+- 日期：2026-12-15。
+- 依据：ADR-R-03（13 号）、10 号的实测数据、main `1fcaac9` 的源码。
+- 状态：**SPEC，没有实施**。实施时需要按 #115 分配任务、分支和写入范围。任务 ID 复用 V2-R1（06 号），对应 Codex 的 V2-05 子项。
+
+## 1. 目标与非目标
+
+**目标**
+- 只装 `requirements-core.txt` 时，后端能启动，学习核心路径完整可用。
+- 缺少依赖的能力在 capabilities 中报告为 unavailable，调用时返回 503 和稳定的错误码。
+
+**非目标**
+- 不拆服务。
+- 不删任何功能或接口。
+- 不改变默认安装（`requirements.txt` 保持全量）。
+- 不改变 macOS 个人版的行为。
+
+## 2. 依赖分组（新文件）
+
+| 文件 | 内容 | 说明 |
+|---|---|---|
+| `backend/requirements-core.txt` | fastapi、uvicorn、python-multipart、requests、python-dotenv、httpx2、psycopg[binary]、**numpy==1.26.4**、pypdf、python-docx、wordsegment、eng-to-ipa | numpy 放在 CORE：`embedder.py:3` 和 `retriever.py:4` 在顶层导入它，它体积小，aarch64 有轮子。放进 CORE 可以少改两个文件。pypdf、docx、wordsegment、eng-to-ipa 本来就是延迟导入，而且都是纯 Python，CORE 的学习路径（文档导入、盲听、音标）需要它们 |
+| `backend/requirements-local-ai.txt` | `-r requirements-core.txt`，加上 faster-whisper==1.2.1、ctranslate2>=4.6.0、sentence-transformers==6.1.0 | torch 由 sentence-transformers 传递引入。CPU 版 torch 的 index 由安装命令指定，不写进文件 |
+| `backend/requirements-providers.txt` | `-r requirements-core.txt`，加上 edge-tts==7.3.1、yt-dlp==2026.6.9、azure-cognitiveservices-speech==1.50.0 | aiohttp 由 edge-tts 传递引入 |
+| `backend/requirements-dev.txt` | pytest>=8,<9 | 从运行时清单中移出（现在 pytest 在 `requirements.txt` 第 9 行，属于运行时依赖） |
+| `backend/requirements.txt` | 改为 `-r` 引用上面四个文件，**解析结果必须与现在完全相同** | 用 `pip install --dry-run --report` 前后对比来验收，见 §6 |
+
+版本号只能从现有 `requirements.txt` 中复制，**不得借机升级**（AGENTS.md：不做破坏性依赖升级）。#106 的 `requirements/linux-{x86_64,aarch64}.lock.txt` 另外生成 core 版本的 lock。
+
+## 3. 代码改动（全部文件）
+
+| # | 文件:行 | 现状 | 改动 | 兼容性 |
+|---|---|---|---|---|
+| C1 | `backend/app.py:18-20` | 顶层 `import edge_tts`，`from aiohttp import …`，`from edge_tts.exceptions import …` | 移到新模块 `services/tts/edge.py`，并在 `synth()`（`:166`）和 `api_tts`（`:190`）内部延迟导入。异常映射（`:205-229` 的 `NoAudioReceived` / `ClientError` / `WebSocketError` / `EdgeTTSException`）保持完全一致，同时搬到新模块 | `/api/tts` 和 `/api/voices` 的响应在有依赖时**逐字节不变**；缺少依赖时返回 503，`detail.code = "dependency_missing"`，`detail.capability = "tts.edge"` |
+| C2 | `services/media/extractor.py:10-11` | 顶层 `from yt_dlp import YoutubeDL` 和 `from yt_dlp.utils import DownloadError, download_range_func` | 移进 `extract_media()` 内部。模块级的 `except DownloadError` 改为在函数内部导入后再捕获 | `app.py:26` 和 `services/api/lesson_api.py:4` 仍然可以 import `extract_media`；文本、上传等不依赖 yt-dlp 的分支不受影响（实施时需要逐个分支确认） |
+| C3 | `services/media/discovery.py:8` | 顶层 `from yt_dlp import YoutubeDL` | 延迟到调用 YoutubeDL 的函数内部 | `media_discovery_api.py:5` 的 import 不变 |
+| C4 | `services/media/subtitle_enrichment.py:9-10` | 顶层导入 yt_dlp | 延迟到 `YtDlpSubtitleEnrichmentProvider` 的方法内部 | `media_discovery_api.py:10` 不变 |
+| C5 | 新文件 `services/runtime/optional.py` | — | `require(module, capability) -> ModuleType`：导入失败时抛出 `OptionalDependencyMissing(capability, module)`；`available(module) -> bool`：用 `importlib.util.find_spec` 判断，**不实际导入**，避免把 torch 加载进内存 | 只有一个入口函数，不做插件系统 |
+| C6 | `app.py` 中的异常处理器 | — | 把 `OptionalDependencyMissing` 映射为 503 和 C1 中定义的 detail | 与现有 503 路径的格式一致（实施时对照词典不可用时的 503） |
+| C7 | capabilities | Codex 的 V2-05 中计划新增 `GET /api/capabilities` | 每个可选能力报告 `{state: available, unavailable; reason: dependency_missing, disabled_by_profile, offline}`，基于 C5 的 `available()` 判断。**C7 依赖 V2-05 的接口定义**：V2-05 未落地前，只在 `/api/health` 的详细输出中加一个 `optional_dependencies` 字段 | 前端读取这些字段并隐藏或禁用对应入口，**不删除入口代码** |
+
+现有的延迟导入（torch、sentence-transformers、faster-whisper、Azure、pypdf、docx、wordsegment、eng_to_ipa）保持原样，但它们的 `ImportError` 统一经过 C5 转换，返回同样的 503 格式。
+
+## 4. 守护测试（防止回潮）
+
+| 测试 | 方法 |
+|---|---|
+| T-import-core | 在只安装 core 依赖的子进程中执行 `python -I -c "import app"`（`cwd=backend`），断言成功，并且 `sys.modules` 中**没有** `torch`、`sentence_transformers`、`faster_whisper`、`ctranslate2`、`edge_tts`、`aiohttp`、`yt_dlp`、`azure` |
+| T-import-full | 在全量环境中执行同样的命令，断言上述模块**同样没有**被 import（证明是延迟导入） |
+| T-503-contract | 在 core 环境中调用 `/api/tts`、`/api/transcribe`、URL 提取等，断言返回 503 和固定的 detail；在全量环境中断言没有 503 |
+| T-cap | capabilities（或 health）的输出与当前安装的依赖一致 |
+
+10 号中的 `docs/v2-review/tools/probe_imports.py` 可以作为 T-import-core 的参考实现（它只 stub 了允许列表中的重模块）。
+
+## 5. 测试分类与 CI 矩阵（禁止假绿）
+
+**marker**（在 `backend/pytest.ini` 或 `conftest.py` 中注册，使用 `--strict-markers`）：
+- `local_ai`：需要 faster-whisper、sentence-transformers 或 torch。例如 `tests/test_sync_shadowing.py` 中 monkeypatch `faster_whisper.WhisperModel` 的 3 个测试（`:268,283,311`）。
+- `providers`：需要 edge-tts、yt-dlp 或 azure。
+
+已知需要标记的测试：在 lite 环境中失败的 3 个测试（10 号）。其余的由开发 Agent 在 core 环境中跑一遍来确定，**只给真正因为依赖缺失而失败的测试加标记**。
+
+**CI job**
+
+| Job | 安装 | 命令 | 判定 |
+|---|---|---|---|
+| **Backend and tenant isolation**（现有 required check，**不改语义**） | `requirements.txt`（全量） | 现有命令，**不加 `-m` 过滤** | 现有 `audit_skips.py` 零容忍规则保持不变，**所以 `local_ai` 和 `providers` 测试必须在这里全部运行**；加上 `--expect-tests N`，N 至少为实施前的测试数 |
+| Backend core-only（新增，先作为 non-required） | `requirements-core.txt` 加 `requirements-dev.txt` | `pytest -m "not local_ai and not providers"`，加上 T-import-core 和 T-503-contract | 被**取消选择**（deselect）的测试必须恰好等于带这两个 marker 的测试集合；**不允许出现 skip**（用 `audit_skips.py` 检查）。取消选择的数量写进日志，与全量 job 对账 |
+| Release build（#106 `deploy-validate.yml`） | core lock 和全量 lock 各构建一次 | 现有的双架构流程 | 两种架构都跑通 core release 的启动和健康检查 |
+
+`importorskip` **只允许**用在带 `local_ai` 或 `providers` marker 的测试中，并且只是作为 core job 的第二道保险。在全量 job 中，`audit_skips.py` 会把任何因此产生的 skip 判为失败，所以无法借此获得假绿。
+
+## 6. 验收标准
+
+| # | 项目 | 阈值 | 环境 |
+|---|---|---|---|
+| A1 | 全量依赖解析不变 | `pip install --dry-run --report` 的包名和版本集合在改动前后相同 | x86_64 和 aarch64 |
+| A2 | 全量测试 | 通过数 ≥ 实施前的基线（实施时重新测量并写明环境；参考 #116：706 passed / 356 skipped，无 PG；有 PG 的 CI 以 `audit_skips` 为准），0 failed，没有新增 skip | required CI |
+| A3 | core 测试 | 0 failed，0 skipped；取消选择的数量 = marker 集合 | core job |
+| A4 | core venv 体积 | ≤ 120 MB（实测 63 MB，加上 numpy、pypdf、docx 等之后需要复测） | 两种架构 |
+| A5 | 空载 RSS | core ≤ 160 MB（10 号 lite 为 114 MB） | uvicorn，单 worker，启动后 30 秒 |
+| A6 | 轻负载 RSS | core 在 100 次轻请求（50 次 IPA、50 次分词）之后 ≤ 300 MB（10 号为 219 MB） | 同上 |
+| A7 | 冷启动 | core 从 `systemctl start` 到 `/api/health` 返回 200 ≤ 5 秒（**新指标，需要实测确定基线**） | Oracle 规格的 2 OCPU VM 或同等规格的 CI runner |
+| A8 | 行为不变 | 全量环境中 `/api/tts`、`/api/voices`、URL 提取、本地 Whisper 的现有测试全部通过，并且没有修改断言 | required CI |
+| A9 | aarch64 | A3–A6 在 aarch64 上测量并记录（10 号只测了 x86_64） | #106 的 aarch64 job，或 Oracle A1 |
+
+测量方法：RSS 用 `/proc/<pid>/status` 中的 `VmRSS`，每个点取 3 次的中位数；写明 Python 版本、架构、CPU 型号和提交 SHA。**不得**引用不是自己测出来的数字（AGENTS.md）。
+
+## 7. 交付顺序（每一步都是可独立评审的小 PR）
+
+1. C5 和 C6，加上 T-503-contract 的骨架（没有行为变化）。
+2. C1（TTS）及其测试。
+3. C2–C4（yt-dlp）及其测试。
+4. 拆分 requirements 文件，验收 A1。
+5. 注册 marker，新增 core-only job，加入 T-import-core 和 T-import-full。
+6. C7，依赖 V2-05 的接口定义；或者先用 health 字段过渡。
+7. 在 #106 中生成 core lock，在两种架构上测量 A4–A7 和 A9。#106 的改动需要 Owner 单独批准。
+
+## 8. 风险
+
+| 风险 | 对策 |
+|---|---|
+| 延迟导入改变了异常类型，前端的错误提示跟着变化 | C1 原样保留异常映射；A8 |
+| `extract_media` 中有隐藏的 yt-dlp 依赖分支 | 开发 Agent 必须在 core 环境中跑完整的 Lesson 导入测试，覆盖文本、上传、URL 三个分支 |
+| marker 被滥用来掩盖其他失败 | 全量 job 不做过滤；core job 的取消选择集合必须与 marker 集合对账；评审时检查每一个新增的 marker |
+| numpy<2 的约束影响 aarch64 | #106 已经在 aarch64 上安装过 `numpy==1.26.4`（全量 lock）；core 继承同一个版本 |
