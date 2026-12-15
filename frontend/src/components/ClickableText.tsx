@@ -26,7 +26,7 @@ export default function ClickableText({
   onLookup,
   className,
 }: ClickableTextProps) {
-  return <span className={className}>{tokenizeClickableText(text).map((token, index) => token.lexical ? (
+  return <span className={className ? `wrap-anywhere ${className}` : 'wrap-anywhere'}>{tokenizeClickableText(text).map((token, index) => token.lexical ? (
     <button
       key={`${index}-${token.text}`}
       type="button"
@@ -42,7 +42,7 @@ export default function ClickableText({
             : {}),
         }, event.currentTarget)
       }}
-      className="rounded-sm underline decoration-[#91aaa1] decoration-dotted underline-offset-4 hover:bg-[#e2eee9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#176b5b]"
+      className="rounded-sm text-start underline decoration-[#91aaa1] decoration-dotted underline-offset-4 hover:bg-[#e2eee9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#176b5b]"
     >{token.text}</button>
   ) : <span key={`${index}-${token.text}`}>{token.text}</span>)}</span>
 }
