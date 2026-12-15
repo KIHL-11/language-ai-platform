@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import io
 import subprocess
+import sys
 import threading
+import time
 import wave
 import zipfile
 
@@ -598,3 +600,350 @@ def test_server_refuses_to_start_with_invalid_limit(tmp_path):
     )
     assert result.returncode != 0
     assert "LANGUAGE_AI_LIMIT_TTS_MAX_CHARS must be a positive integer" in result.stderr
+
+
+# ------------------------------------------ review r1 follow-up (F1..F10) --
+
+
+def _amplifying_docx(xml_mib: int, element: bytes = b"<w:p/>") -> bytes:
+    """Reviewer r1's F1 sample: a tiny upload whose XML is under the 50 MiB
+    declared cap but amplifies into gigabytes of lxml/python-docx objects."""
+    import docx
+
+    base = io.BytesIO()
+    docx.Document().save(base)
+    source = zipfile.ZipFile(io.BytesIO(base.getvalue()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = data.replace(
+                    b"<w:body>", b"<w:body>" + element * (xml_mib * MIB // len(element)), 1
+                )
+            target.writestr(item.filename, data)
+    return out.getvalue()
+
+
+def _peak_rss_mib() -> int:
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="RLIMIT_AS is enforced on Linux only; other platforms rely on the wall-clock timeout",
+)
+def test_f1_docx_xml_amplification_is_contained_in_the_child(monkeypatch):
+    # Before r1 (e604acb): 108 KiB upload -> 114 s, +2618 MiB peak RSS in the
+    # server process, then HTTP 200.
+    _use_mode(monkeypatch, "cloud")
+    sample = _amplifying_docx(49)
+    assert len(sample) < 200 * 1024
+    before = _peak_rss_mib()
+    started = time.monotonic()
+
+    response = client.post(
+        "/api/extract-doc", files={"doc": ("bomb.docx", sample, "application/octet-stream")}
+    )
+
+    elapsed = time.monotonic() - started
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "document_too_complex"
+    assert elapsed < app_module.RESOURCE_LIMITS.doc_parse_timeout_seconds
+    # The server process never parses the document; its peak RSS stays flat.
+    assert _peak_rss_mib() - before < 64
+
+
+def test_f1_wall_clock_timeout_kills_the_parser(monkeypatch):
+    from dataclasses import replace
+
+    _use_mode(monkeypatch, "personal")
+    monkeypatch.setattr(
+        app_module, "RESOURCE_LIMITS",
+        replace(app_module.RESOURCE_LIMITS, doc_parse_timeout_seconds=1),
+    )
+    sample = _amplifying_docx(4)  # ~10 s of python-docx CPU, little memory
+    started = time.monotonic()
+    response = client.post(
+        "/api/extract-doc", files={"doc": ("slow.docx", sample, "application/octet-stream")}
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "document_too_complex"
+    assert time.monotonic() - started < 6
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_CPU needs the POSIX resource module")
+def test_f1_cpu_rlimit_kills_the_parser(monkeypatch):
+    from dataclasses import replace
+
+    _use_mode(monkeypatch, "personal")
+    monkeypatch.setattr(
+        app_module, "RESOURCE_LIMITS",
+        replace(app_module.RESOURCE_LIMITS, doc_parse_cpu_seconds=1),
+    )
+    response = client.post(
+        "/api/extract-doc",
+        files={"doc": ("slow.docx", _amplifying_docx(4), "application/octet-stream")},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "document_too_complex"
+
+
+@MODES
+def test_f1_second_concurrent_extraction_is_rejected(monkeypatch, mode):
+    _use_mode(monkeypatch, mode)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_extraction(raw, ext, **_limits):
+        entered.set()
+        release.wait(10)
+        return "first document"
+
+    monkeypatch.setattr(app_module, "run_document_extraction", blocking_extraction)
+    results: dict = {}
+
+    def post(name):
+        results[name] = client.post(
+            "/api/extract-doc", files={"doc": ("a.pdf", _pdf_bytes(1), "application/pdf")}
+        )
+
+    first = threading.Thread(target=post, args=("first",))
+    first.start()
+    try:
+        assert entered.wait(10)
+        post("second")
+    finally:
+        release.set()
+        first.join(10)
+
+    assert results["first"].status_code == 200
+    assert results["second"].status_code == 429
+    assert results["second"].json()["detail"]["code"] == "document_busy"
+    assert int(results["second"].headers["retry-after"]) > 0
+    assert app_module.EXTRACT_DOC_SLOT.try_acquire()  # released afterwards
+    app_module.EXTRACT_DOC_SLOT.release()
+
+
+def test_f1_worker_start_failure_is_a_stable_503(monkeypatch):
+    from services import document_worker
+
+    def cannot_start(*_args, **_kwargs):
+        raise OSError("/opt/secret/python: not found")
+
+    _use_mode(monkeypatch, "personal")
+    monkeypatch.setattr(document_worker, "_run_child", cannot_start)
+    response = client.post(
+        "/api/extract-doc", files={"doc": ("a.pdf", _pdf_bytes(1), "application/pdf")}
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "document_worker_unavailable"
+    assert "secret" not in response.text
+
+
+def test_f1_worker_child_gets_no_credentials(monkeypatch):
+    from services import document_worker
+
+    seen = {}
+
+    def capture(command, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, b'{"ok": true, "text": "x"}', b"")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-not-a-key")
+    monkeypatch.setattr(document_worker, "_run_child", capture)
+    assert document_worker.run_extraction(
+        b"%PDF", ".pdf", pdf_max_pages=1, docx_max_uncompressed=1,
+        memory_bytes=1, cpu_seconds=1, timeout_seconds=1,
+    ) == "x"
+    assert "OPENAI_API_KEY" not in seen["env"]
+    assert seen["timeout"] == 1
+
+
+def _encrypted_pdf_with_lying_count(pages: int) -> bytes:
+    import re as _re
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=72, height=72)
+    writer.encrypt(user_password="", owner_password="o", algorithm="RC4-128")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    honest = buffer.getvalue()
+    count = f"/Count {pages}".encode()
+    lied = _re.sub(_re.escape(count), b"/Count 1".ljust(len(count)), honest)
+    assert lied != honest and len(lied) == len(honest)
+    return lied
+
+
+@MODES
+def test_f2_encrypted_pdf_cannot_lie_about_page_count(monkeypatch, mode):
+    # Before r1: /Count 1 on a 3000-page encrypted PDF passed the 200-page cap.
+    _use_mode(monkeypatch, mode)
+    response = client.post(
+        "/api/extract-doc",
+        files={"doc": ("lie.pdf", _encrypted_pdf_with_lying_count(300), "application/pdf")},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "document_too_many_pages"
+
+
+def test_f2_encrypted_pdf_within_cap_still_extracts():
+    from services.document_worker import extract_text
+
+    assert extract_text(
+        _encrypted_pdf_with_lying_count(3), ".pdf", pdf_max_pages=3, docx_max_uncompressed=1
+    ) == ""
+    with pytest.raises(Exception, match="document_too_many_pages"):
+        extract_text(
+            _encrypted_pdf_with_lying_count(3), ".pdf", pdf_max_pages=2, docx_max_uncompressed=1
+        )
+
+
+def _chunked_multipart(field: str, mib: int):
+    boundary = "limitboundary"
+
+    def body():
+        yield (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; "
+            f"filename=\"x.webm\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        for _ in range(mib):
+            yield b"\0" * MIB
+        yield f"\r\n--{boundary}--\r\n".encode()
+
+    return body(), {"content-type": f"multipart/form-data; boundary={boundary}"}
+
+
+@pytest.mark.parametrize("mode", ["personal", "cloud-unauthenticated"])
+@pytest.mark.parametrize(
+    ("path", "field", "mib"),
+    [
+        ("/api/assess", "audio", 30),
+        ("/api/library/items/item-1/shadowing/attempt", "audio", 12),
+    ],
+)
+def test_f3_sibling_upload_routes_are_capped(monkeypatch, mode, path, field, mib):
+    if mode == "cloud-unauthenticated":
+        monkeypatch.setenv("LANGUAGE_AI_DEPLOYMENT_MODE", "cloud")
+    content, headers = _chunked_multipart(field, mib)
+    response = client.post(path, content=content, headers=headers)
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "upload_too_large"
+
+
+def test_f3_default_cap_covers_other_json_routes():
+    cap = app_module.RESOURCE_LIMITS.api_body_max_bytes
+    response = client.post(
+        "/api/extract",
+        content=b'{"url": "' + b"a" * (cap + 1) + b'"}',
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 413
+    # Paths outside /api/ are not touched by the default.
+    guard = _limits().BodySizeLimitMiddleware(None, {}, default_cap=10)
+    assert guard.cap_for({"path": "/assets/x.js"}) is None
+    assert guard.cap_for({"path": "/api/lesson/create"}) == 10
+
+
+def _limits():
+    from services import limits
+
+    return limits
+
+
+def test_f4_cap_lookup_strips_root_path():
+    guard = _limits().BodySizeLimitMiddleware(
+        None, {"/api/transcribe": 5}, patterns=[(r"/api/x/[^/]+/y", 7)]
+    )
+    assert guard.cap_for({"path": "/lap/api/transcribe", "root_path": "/lap"}) == 5
+    assert guard.cap_for({"path": "/api/transcribe", "root_path": ""}) == 5
+    assert guard.cap_for({"path": "/lap/api/x/1/y", "root_path": "/lap"}) == 7
+    assert guard.cap_for({"path": "/api/x/1/2/y"}) is None
+
+
+def test_f4_middleware_cap_applies_under_root_path(monkeypatch):
+    _use_mode(monkeypatch, "personal")
+    rooted = TestClient(app_module.app, root_path="/lap")
+    middleware_cap = app_module.RESOURCE_LIMITS.transcribe_max_bytes + 64 * 1024
+    content, headers = _chunked_multipart("audio", 30)
+    response = rooted.post("/lap/api/transcribe", content=content, headers=headers)
+    assert response.status_code == 413
+    # The middleware (not the handler, which reports the exact file cap) answered.
+    assert str(middleware_cap) in response.json()["detail"]["message"]
+
+
+def test_f5_streamed_413_closes_the_connection(monkeypatch):
+    _use_mode(monkeypatch, "personal")
+    content, headers = _chunked_multipart("audio", 30)
+    response = client.post("/api/transcribe", content=content, headers=headers)
+    assert response.status_code == 413
+    assert response.headers["connection"] == "close"
+
+
+@pytest.mark.parametrize("value", ["５", "²", "1e3", "+5", "3.0"])
+def test_f7_only_ascii_digits_are_accepted(value):
+    from services.limits import load_resource_limits
+
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        load_resource_limits({"LANGUAGE_AI_LIMIT_PDF_MAX_PAGES": value})
+
+
+def test_f7_misspelt_limit_variable_fails_fast():
+    from services.limits import load_resource_limits
+
+    with pytest.raises(ValueError, match="LANGUAGE_AI_LIMIT_TRANSCRIBE_MAX_BYTE"):
+        load_resource_limits({"LANGUAGE_AI_LIMIT_TRANSCRIBE_MAX_BYTE": "10"})
+
+
+def test_r1_new_limit_defaults():
+    from services.limits import ResourceLimits
+
+    limits = ResourceLimits()
+    assert limits.extract_doc_concurrency == 1
+    assert limits.doc_parse_memory_bytes == 512 * MIB
+    assert limits.doc_parse_cpu_seconds == 20
+    assert limits.doc_parse_timeout_seconds == 30
+    assert limits.api_body_max_bytes == 16 * MIB
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.CalledProcessError(1, ["ffmpeg"], stderr=b"/tmp/x: invalid"),
+        FileNotFoundError(2, "No such file", "/usr/bin/ffmpeg"),
+    ],
+)
+def test_f10_asr_slot_released_after_transcode_failures(monkeypatch, failure):
+    _use_mode(monkeypatch, "personal")
+
+    def fail(command, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(app_module.subprocess, "run", fail)
+    response = client.post(
+        "/api/transcribe", files={"audio": ("a.webm", b"junk", "audio/webm")}
+    )
+    assert response.status_code in (400, 500)
+    assert "/tmp" not in response.text and "/usr" not in response.text
+    assert app_module.ASR_SLOT.try_acquire()
+    app_module.ASR_SLOT.release()
+
+
+def test_f10_asr_slot_released_after_whisper_failure(monkeypatch):
+    _use_mode(monkeypatch, "personal")
+    _fake_ffmpeg(monkeypatch, 1)
+
+    def broken(_path):
+        raise RuntimeError("model exploded")
+
+    monkeypatch.setattr(app_module, "_transcribe_text", broken)
+    assert client.post(
+        "/api/transcribe", files={"audio": ("a.wav", b"x", "audio/wav")}
+    ).status_code == 500
+    assert app_module.ASR_SLOT.try_acquire()
+    app_module.ASR_SLOT.release()
