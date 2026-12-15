@@ -1,8 +1,13 @@
 import json
 
+import pytest
+
 import app as app_module
 from fastapi.testclient import TestClient
-from yt_dlp.utils import DownloadError
+try:
+    from yt_dlp.utils import DownloadError
+except ModuleNotFoundError:  # CORE-only install: every test that uses it is marked `providers`
+    DownloadError = None
 
 from services.ai.llm_client import LLMRateLimitError, llm
 from services.api import lesson_api
@@ -164,6 +169,7 @@ def test_lesson_from_url_accepts_whisper_fallback_transcript(monkeypatch):
     assert response.json()["sentences"][0]["text"] == "Fallback transcript."
 
 
+@pytest.mark.providers
 def test_lesson_from_url_returns_controlled_error_for_media_failure(monkeypatch):
     def fail_media(url, start, end, vocals, source_language):
         raise DownloadError("Media download failed")
