@@ -15,9 +15,6 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-import edge_tts
-from aiohttp import ClientError, ClientResponseError
-from edge_tts.exceptions import EdgeTTSException, NoAudioReceived, WebSocketError
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -25,6 +22,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from services.media.extractor import extract_media
 from services.runtime.optional import OptionalDependencyMissing
+from services.tts import edge as edge_tts_provider
 from services.schemas.lesson import SourceLanguage
 from services.auth.identity import (
     DeploymentMode,
@@ -39,6 +37,14 @@ MEDIA = BASE / "media"
 FRONTEND_DIST = BASE.parent / "frontend" / "dist"
 MEDIA.mkdir(exist_ok=True)
 app = FastAPI(title="英语听说训练器")
+
+
+def __getattr__(name: str):
+    # The edge-tts / aiohttp exception types used to be imported here at the top;
+    # keep `app.NoAudioReceived` etc. working without importing those packages.
+    if name in edge_tts_provider.EXCEPTION_NAMES:
+        return getattr(edge_tts_provider, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @app.exception_handler(OptionalDependencyMissing)
@@ -173,21 +179,8 @@ def rate_to_str(rate: float) -> str:
     return f"{pct:+d}%"
 
 async def synth(text: str, voice: str, rate: float):
-    """合成音频，同时收集每个词的时间点（WordBoundary）。"""
-    communicate = edge_tts.Communicate(text, voice, rate=rate_to_str(rate), boundary="WordBoundary")
-    audio = bytearray()
-    marks = []
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio.extend(chunk["data"])
-        elif chunk["type"] == "WordBoundary":
-            # offset / duration 单位是 100 纳秒（tick），换算成秒
-            marks.append({
-                "t": chunk["offset"] / 1e7,
-                "d": chunk["duration"] / 1e7,
-                "w": chunk["text"],
-            })
-    return bytes(audio), marks
+    """合成音频，同时收集每个词的时间点（WordBoundary）。edge-tts 在这里才导入。"""
+    return await edge_tts_provider.synthesize(text, voice, rate_to_str(rate))
 
 _cache: dict = {}   # (text, voice, rate) -> (audio, marks)，避免重复合成
 
@@ -211,13 +204,13 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
                 "tts_upstream_timeout",
                 "The pronunciation service did not respond in time.",
             ) from exc
-        except NoAudioReceived as exc:
+        except edge_tts_provider.NoAudioReceived as exc:
             raise _tts_error(
                 502,
                 "tts_no_audio",
                 "The pronunciation service returned no audio.",
             ) from exc
-        except ClientResponseError as exc:
+        except edge_tts_provider.ClientResponseError as exc:
             if exc.status in {401, 403}:
                 raise _tts_error(
                     502,
@@ -229,13 +222,13 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
                 "tts_upstream_error",
                 "The pronunciation service returned an unexpected response.",
             ) from exc
-        except (ClientError, WebSocketError) as exc:
+        except (edge_tts_provider.ClientError, edge_tts_provider.WebSocketError) as exc:
             raise _tts_error(
                 503,
                 "tts_upstream_unavailable",
                 "The pronunciation service could not be reached.",
             ) from exc
-        except EdgeTTSException as exc:
+        except edge_tts_provider.EdgeTTSException as exc:
             raise _tts_error(
                 502,
                 "tts_upstream_error",

@@ -145,3 +145,73 @@ def test_subtitle_enrichment_without_yt_dlp_raises_dependency_missing(monkeypatc
     assert caught.value.capability == "media.subtitle_enrichment"
     assert _is_download_error(RuntimeError("x")) is False
 
+
+
+# ---- T-503-contract: Edge TTS without edge-tts / aiohttp (C1) ----
+
+def _without_edge_tts(monkeypatch):
+    from services.tts import edge
+
+    for name in edge.EXCEPTION_NAMES:
+        getattr(edge, name)  # cache the current type so monkeypatch restores it afterwards
+    for name in ("edge_tts", "edge_tts.exceptions", "aiohttp"):
+        monkeypatch.setitem(sys.modules, name, None)
+    for name in edge.EXCEPTION_NAMES:
+        monkeypatch.delitem(vars(edge), name)
+    return edge
+
+
+def test_tts_without_edge_tts_returns_dependency_missing_and_caches_nothing(monkeypatch):
+    _without_edge_tts(monkeypatch)
+    app_module._cache.clear()
+    response = TestClient(app_module.app).post("/api/tts", json={"text": "hello", "accent": "en-US"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": OptionalDependencyMissing("tts.edge", "edge_tts").detail()}
+    assert app_module._cache == {}
+
+
+def test_voices_do_not_need_edge_tts(monkeypatch):
+    _without_edge_tts(monkeypatch)
+    response = TestClient(app_module.app).get("/api/voices")
+    assert response.status_code == 200
+    assert response.json() == app_module.VOICE_LIST
+
+
+def test_upstream_exception_names_stay_on_app_without_the_packages(monkeypatch):
+    edge = _without_edge_tts(monkeypatch)
+    # The shapes the existing /api/tts error-mapping tests construct.
+    rejected = app_module.ClientResponseError(None, (), status=403, message="m")
+    assert rejected.status == 403
+    assert isinstance(rejected, app_module.ClientError)
+    assert issubclass(app_module.NoAudioReceived, app_module.EdgeTTSException)
+    assert issubclass(app_module.WebSocketError, app_module.EdgeTTSException)
+    assert app_module.NoAudioReceived is edge.NoAudioReceived
+    with pytest.raises(AttributeError):
+        app_module.not_an_edge_tts_name
+
+
+def test_synthesize_collects_audio_and_word_marks(monkeypatch):
+    # The logic moved from app.synth unchanged; a stand-in edge_tts module drives it.
+    import asyncio
+    import types
+
+    from services.tts import edge
+
+    captured = {}
+
+    class Communicate:
+        def __init__(self, text, voice, *, rate, boundary):
+            captured.update(text=text, voice=voice, rate=rate, boundary=boundary)
+
+        async def stream(self):
+            yield {"type": "audio", "data": b"ab"}
+            yield {"type": "WordBoundary", "offset": 5_000_000, "duration": 2_500_000, "text": "hi"}
+            yield {"type": "SentenceBoundary", "offset": 0, "duration": 0, "text": "hi"}
+            yield {"type": "audio", "data": b"c"}
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(Communicate=Communicate))
+    audio, marks = asyncio.run(app_module.synth("hi", "en-US-AvaNeural", 1.2))
+
+    assert audio == b"abc"
+    assert marks == [{"t": 0.5, "d": 0.25, "w": "hi"}]
+    assert captured == {"text": "hi", "voice": "en-US-AvaNeural", "rate": "+20%", "boundary": "WordBoundary"}
