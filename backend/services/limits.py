@@ -11,17 +11,25 @@ they need storage (deferred with V2-03/P-2).
 """
 from __future__ import annotations
 
-import io
 import json
 import os
+import re
 import threading
 import time
-import zipfile
 from collections import OrderedDict, deque
 from dataclasses import dataclass, fields
-from typing import Mapping
+from typing import Iterable, Mapping, Pattern
 
 from fastapi import HTTPException, UploadFile
+
+# Re-exported: these names were public here before the r1 review moved
+# document parsing into an isolated child process.
+from services.document_worker import (  # noqa: F401
+    DocumentDependencyMissing,
+    DocumentLimitError,
+    DocumentWorkerUnavailable,
+    check_docx_archive,
+)
 
 MIB = 1024 * 1024
 ENV_PREFIX = "LANGUAGE_AI_LIMIT_"
@@ -39,6 +47,12 @@ class ResourceLimits:
     extract_doc_max_bytes: int = 10 * MIB
     pdf_max_pages: int = 200
     docx_max_uncompressed_bytes: int = 50 * MIB
+    extract_doc_concurrency: int = 1
+    doc_parse_memory_bytes: int = 512 * MIB
+    doc_parse_cpu_seconds: int = 20
+    doc_parse_timeout_seconds: int = 30
+    api_body_max_bytes: int = 16 * MIB
+    doc_max_chars: int = 1_000_000
     tts_max_chars: int = 2000
     tts_cloud_requests_per_minute: int = 30
     segment_max_chars: int = 2000
@@ -53,6 +67,12 @@ _CEILINGS = {
     "extract_doc_max_bytes": 256 * MIB,
     "pdf_max_pages": 10_000,
     "docx_max_uncompressed_bytes": 1024 * MIB,
+    "extract_doc_concurrency": 16,
+    "doc_parse_memory_bytes": 8 * 1024 * MIB,
+    "doc_parse_cpu_seconds": 600,
+    "doc_parse_timeout_seconds": 900,
+    "api_body_max_bytes": 512 * MIB,
+    "doc_max_chars": 50_000_000,
     "tts_max_chars": 20_000,
     "tts_cloud_requests_per_minute": 10_000,
     "segment_max_chars": 20_000,
@@ -66,6 +86,10 @@ def env_name(field: str) -> str:
 
 def load_resource_limits(environ: Mapping[str, str] | None = None) -> ResourceLimits:
     environ = os.environ if environ is None else environ
+    known = {env_name(item.name) for item in fields(ResourceLimits)}
+    unknown = sorted(key for key in environ if key.startswith(ENV_PREFIX) and key not in known)
+    if unknown:  # a misspelt limit must not silently keep the default
+        raise ValueError(f"Unknown resource limit variable(s): {', '.join(unknown)}")
     values: dict[str, int] = {}
     for item in fields(ResourceLimits):
         name = env_name(item.name)
@@ -73,7 +97,7 @@ def load_resource_limits(environ: Mapping[str, str] | None = None) -> ResourceLi
         if raw is None or raw.strip() == "":
             continue
         text = raw.strip()
-        if not text.isdigit():
+        if not re.fullmatch(r"[0-9]+", text):  # ASCII only: no '５' or '²'
             raise ValueError(f"{name} must be a positive integer")
         value = int(text)
         if not 1 <= value <= _CEILINGS[item.name]:
@@ -117,14 +141,39 @@ class BodySizeLimitMiddleware:
     server read and spool an arbitrarily large body. A declared
     ``Content-Length`` over the cap is refused before reading anything; a
     chunked or understated body is cut off at the first byte over the cap.
+
+    Lookup order: exact ``caps`` path, then the first matching ``patterns``
+    regex (``fullmatch``), then ``default_cap`` for any path under
+    ``default_prefix``. Paths are matched with the ASGI ``root_path``
+    stripped, the same way Starlette routes them.
     """
 
-    def __init__(self, app, caps: Mapping[str, int]):
+    def __init__(self, app, caps: Mapping[str, int],
+                 patterns: Iterable[tuple[str | Pattern[str], int]] = (),
+                 default_cap: int | None = None, default_prefix: str = "/api/"):
         self.app = app
         self.caps = dict(caps)
+        self.patterns = [(re.compile(p) if isinstance(p, str) else p, cap) for p, cap in patterns]
+        self.default_cap = default_cap
+        self.default_prefix = default_prefix
+
+    def cap_for(self, scope) -> int | None:
+        path = scope.get("path", "")
+        root_path = scope.get("root_path", "")
+        if root_path and path.startswith(root_path):
+            path = path[len(root_path):] or "/"
+        cap = self.caps.get(path)
+        if cap is not None:
+            return cap
+        for pattern, pattern_cap in self.patterns:
+            if pattern.fullmatch(path):
+                return pattern_cap
+        if self.default_cap is not None and path.startswith(self.default_prefix):
+            return self.default_cap
+        return None
 
     async def __call__(self, scope, receive, send):
-        cap = self.caps.get(scope.get("path", "")) if scope["type"] == "http" else None
+        cap = self.cap_for(scope) if scope["type"] == "http" else None
         if cap is None:
             await self.app(scope, receive, send)
             return
@@ -146,8 +195,11 @@ class BodySizeLimitMiddleware:
                 received += len(message.get("body", b""))
                 if received > cap:
                     # FastAPI re-raises HTTPException from body parsing and
-                    # the exception middleware renders it.
-                    raise upload_too_large(cap)
+                    # the exception middleware renders it. "Connection: close"
+                    # stops the server draining the rest of the body.
+                    error = upload_too_large(cap)
+                    error.headers = {"Connection": "close"}
+                    raise error
             return message
 
         await self.app(scope, limited_receive, send)
@@ -189,13 +241,18 @@ class ConcurrencySlot:
         self._semaphore.release()
 
 
-def asr_busy() -> HTTPException:
+def busy_error(code: str, message: str) -> HTTPException:
     return limit_error(
-        429,
-        "asr_busy",
-        "Speech recognition is busy. Please retry shortly.",
-        headers={"Retry-After": str(ASR_RETRY_AFTER_SECONDS)},
+        429, code, message, headers={"Retry-After": str(ASR_RETRY_AFTER_SECONDS)}
     )
+
+
+def asr_busy() -> HTTPException:
+    return busy_error("asr_busy", "Speech recognition is busy. Please retry shortly.")
+
+
+def document_busy() -> HTTPException:
+    return busy_error("document_busy", "Document extraction is busy. Please retry shortly.")
 
 
 class SlidingWindowLimiter:
@@ -230,24 +287,3 @@ class SlidingWindowLimiter:
             while len(self._hits) > self.max_keys:
                 self._hits.popitem(last=False)
             return retry_after
-
-
-class DocumentLimitError(ValueError):
-    def __init__(self, code: str):
-        super().__init__(code)
-        self.code = code
-
-
-def check_docx_archive(raw: bytes, max_uncompressed: int) -> None:
-    """Refuse a DOCX whose central directory declares too much data.
-
-    Python's zipfile never inflates an entry past its declared ``file_size``,
-    so the declared total bounds what python-docx can decompress.
-    """
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            total = sum(item.file_size for item in archive.infolist())
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, OSError) as exc:
-        raise DocumentLimitError("document_unreadable") from exc
-    if total > max_uncompressed:
-        raise DocumentLimitError("document_too_large")

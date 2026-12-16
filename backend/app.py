@@ -36,6 +36,7 @@ from services.auth.identity import (
 from fastapi import Query
 from pydantic import Field
 from services import limits as resource_limits
+from services.document_worker import run_extraction as run_document_extraction
 
 BASE = Path(__file__).parent
 MEDIA = BASE / "media"
@@ -60,14 +61,20 @@ async def optional_dependency_missing(_request: Request, exc: OptionalDependency
 
 RESOURCE_LIMITS = resource_limits.load_resource_limits()  # invalid env -> fail fast
 ASR_SLOT = resource_limits.ConcurrencySlot(RESOURCE_LIMITS.asr_concurrency)
+EXTRACT_DOC_SLOT = resource_limits.ConcurrencySlot(RESOURCE_LIMITS.extract_doc_concurrency)
 TTS_CLOUD_LIMITER = resource_limits.SlidingWindowLimiter(RESOURCE_LIMITS.tts_cloud_requests_per_minute)
 log = logging.getLogger(__name__)
+from services.api.library_api import MAX_SHADOWING_UPLOAD_BYTES
+_MULTIPART = resource_limits.MULTIPART_OVERHEAD_BYTES
 app.add_middleware(resource_limits.BodySizeLimitMiddleware, caps={
-    "/api/transcribe": RESOURCE_LIMITS.transcribe_max_bytes + resource_limits.MULTIPART_OVERHEAD_BYTES,
-    "/api/extract-doc": RESOURCE_LIMITS.extract_doc_max_bytes + resource_limits.MULTIPART_OVERHEAD_BYTES,
+    "/api/transcribe": RESOURCE_LIMITS.transcribe_max_bytes + _MULTIPART,
+    "/api/assess": RESOURCE_LIMITS.transcribe_max_bytes + _MULTIPART,
+    "/api/extract-doc": RESOURCE_LIMITS.extract_doc_max_bytes + _MULTIPART,
     "/api/tts": resource_limits.JSON_BODY_MAX_BYTES,
     "/api/segment": resource_limits.JSON_BODY_MAX_BYTES,
-})
+}, patterns=[
+    (r"/api/library/items/[^/]+/shadowing/attempt", MAX_SHADOWING_UPLOAD_BYTES + _MULTIPART),
+], default_cap=RESOURCE_LIMITS.api_body_max_bytes)  # every other /api/* body
 from services.auth.browser import BrowserSessionBoundary, router as account_router
 app.include_router(account_router,prefix='/api')
 app.add_middleware(
@@ -546,27 +553,27 @@ def _clean_doc_text(t: str) -> str:
 
 
 def _extract_doc_text(raw: bytes, filename: str) -> str:
-    import io
+    """Parse in an isolated, rlimited child process (services/document_worker.py)."""
     ext = os.path.splitext(filename or "")[1].lower()
-    if ext == ".pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(raw))
-        if len(reader.pages) > RESOURCE_LIMITS.pdf_max_pages:
-            raise resource_limits.DocumentLimitError("document_too_many_pages")
-        return "\n\n".join((p.extract_text() or "") for p in reader.pages).strip()
-    if ext == ".docx":
-        import docx
-        resource_limits.check_docx_archive(raw, RESOURCE_LIMITS.docx_max_uncompressed_bytes)
-        d = docx.Document(io.BytesIO(raw))
-        return "\n".join(p.text for p in d.paragraphs if p.text.strip()).strip()
     if ext == ".doc":
         raise ValueError("doc_old")
-    raise ValueError("unsupported")
+    if ext not in (".pdf", ".docx"):
+        raise ValueError("unsupported")
+    if ext == ".docx":  # cheap central-directory check before paying for a child
+        resource_limits.check_docx_archive(raw, RESOURCE_LIMITS.docx_max_uncompressed_bytes)
+    limits = RESOURCE_LIMITS
+    return run_document_extraction(
+        raw, ext, pdf_max_pages=limits.pdf_max_pages,
+        docx_max_uncompressed=limits.docx_max_uncompressed_bytes,
+        memory_bytes=limits.doc_parse_memory_bytes, cpu_seconds=limits.doc_parse_cpu_seconds,
+        timeout_seconds=limits.doc_parse_timeout_seconds, max_chars=limits.doc_max_chars,
+    )
 
 
 _DOC_LIMIT_MESSAGES = {
     "document_too_many_pages": "PDF 页数超过上限。",
-    "document_too_large": "文档解压后的内容过大。",
+    "document_too_large": "文档内容过大（解压后或提取出的文字超出上限）。",
+    "document_too_complex": "文档过于复杂，超出解析资源上限。",
 }
 
 
@@ -586,8 +593,16 @@ async def api_extract_doc(
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到文件。"})
     name = doc.filename or ""
     ext = os.path.splitext(name)[1].lower()
+    if not EXTRACT_DOC_SLOT.try_acquire():
+        raise resource_limits.document_busy()
     try:
         text = await run_in_threadpool(_extract_doc_text, raw, name)
+    except resource_limits.DocumentDependencyMissing as err:  # CORE-only install
+        raise HTTPException(status_code=503, detail=err.detail()) from err
+    except resource_limits.DocumentWorkerUnavailable as err:
+        log.error("extract-doc: %s", err)
+        raise resource_limits.limit_error(
+            503, "document_worker_unavailable", "文档解析暂不可用。") from err
     except resource_limits.DocumentLimitError as err:
         if err.code != "document_unreadable":
             raise resource_limits.limit_error(422, err.code, _DOC_LIMIT_MESSAGES[err.code]) from err
@@ -601,6 +616,8 @@ async def api_extract_doc(
     except Exception as ex:
         # Parsers of untrusted files raise anything; details stay in server logs.
         raise _document_unreadable(ex) from ex
+    finally:
+        EXTRACT_DOC_SLOT.release()
     text = _clean_doc_text(text)
     if not text:
         msg = ("这个 PDF 没有可提取的文字（多半是扫描/图片版），需要 OCR 才能识别，暂未支持。"

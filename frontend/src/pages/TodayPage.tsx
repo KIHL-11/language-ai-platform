@@ -66,7 +66,7 @@ export default function TodayPage({ onReview, onSpeak, onListen, onShadow }: Pro
   return <main className="mx-auto max-w-5xl px-5 py-10 sm:px-8">
     <h1 className="text-3xl font-semibold">Today</h1>
     <p className="mt-2 text-sm text-[#66726e]">A factual, read-only view of what is ready to practice next.</p>
-    <div className="mt-5 flex gap-2" aria-label="Today language filter">
+    <div className="mt-5 flex flex-wrap gap-2" aria-label="Today language filter">
       {(['all', 'en', 'de'] as const).map((value) => <button key={value} type="button" aria-pressed={language === value} onClick={() => setLanguage(value)} className="h-10 border border-[#aebcb6] px-4 aria-pressed:bg-[#dce9e4]">{value === 'all' ? 'All languages' : value === 'en' ? 'English' : 'German'}</button>)}
     </div>
     {error && <p role="alert" className="mt-6 text-[#8f1d14]">{error}</p>}
