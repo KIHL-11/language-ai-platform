@@ -164,7 +164,8 @@ jobs:
             env -i PATH=/usr/bin:/bin HOME="$h" GH_CONFIG_DIR="$h/gh" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
               gh attestation verify "$tarball" --bundle "$RUNNER_TEMP/dist/attestation.jsonl" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yml" --deny-self-hosted-runners \
-              --format json $root_opt > "$h/out" 2> "$h/err"; echo "no-token verify ${root_opt:+(custom root)}: exit $?"
+              --format json $root_opt > "$h/out" 2> "$h/err" && rc=0 || rc=$?
+            echo "no-token verify ${root_opt:+(custom root)}: exit $rc"
             tail -5 "$h/err"; head -c 300 "$h/out"; echo
           done
           ls -l "$RUNNER_TEMP/dist" "$RUNNER_TEMP/dist/harness" "$RUNNER_TEMP/trusted_root.jsonl"
