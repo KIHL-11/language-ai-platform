@@ -355,9 +355,25 @@ class Manifest(unittest.TestCase):
             V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases, check_owner=False)
         os.makedirs(os.path.join(state, "verified"))
         info = json.load(open(os.path.join(self.root, V.RELEASE_JSON)))
+        rj = os.path.join(self.root, V.RELEASE_JSON)
+        record = {"commit": COMMIT, "manifest_sha256": info["manifest_sha256"], "release_index": 100,
+                  "release_json_sha256": V.sha256_file(rj)}
         with open(V.record_path(state, COMMIT), "w") as f:
-            json.dump({"commit": COMMIT, "manifest_sha256": info["manifest_sha256"]}, f)
+            json.dump(record, f)
         new = V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases, check_owner=False)
+        self.assertEqual(V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases,
+                                         check_owner=False, full=False)["release_index"], 100)
+        # RELEASE.json edited after verification (e.g. release_index raised to pass
+        # the downgrade gate): refused by the full and the light check alike.
+        orig = open(rj).read()
+        with open(rj, "w") as f:
+            json.dump({**info, "release_index": 10_000}, f)
+        for full in (True, False):
+            with self.assertRaisesRegex(V.Refused, "verified record", msg=f"full={full}"):
+                V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases,
+                                check_owner=False, full=full)
+        with open(rj, "w") as f:
+            f.write(orig)
         self.assertEqual(V.record_activation(new, None, state_dir=state), 100)
         older = {**new, "release_id": "old", "release_index": 90}
         with self.assertRaisesRegex(V.Refused, "downgrade refused"):
@@ -377,6 +393,65 @@ class Manifest(unittest.TestCase):
             f.write("x\n")
         with self.assertRaises(V.Refused):
             V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases, check_owner=False)
+
+
+class Bootstrap(unittest.TestCase):
+    """t0-bootstrap.py: only a formal release with the formal policy yields T0 files."""
+    script = os.path.join(HERE, "t0-bootstrap.py")
+    tools = ("lap-verify-release", "lap-activate", "lap-install-host", "lap-preflight", "lap-healthcheck",
+             "lap-check-media", "lap-fetch-secrets", "lap-recovery-point", "lap-migrate", "lap-prepare-media")
+
+    def build(self, rid=COMMIT, policy_refs=None, variant=False):
+        d = tempfile.mkdtemp(dir=self.d.name)
+        root = os.path.join(d, rid)
+        os.makedirs(os.path.join(root, "deploy/host/bin"))
+        os.makedirs(os.path.join(root, "deploy/host/trust"))
+        for t in self.tools:
+            with open(os.path.join(REPO, "deploy/host/bin", t), "rb") as fi, open(os.path.join(root, "deploy/host/bin", t), "wb") as fo:
+                fo.write(fi.read())
+        policy = json.load(open(os.path.join(REPO, "deploy/host/trust/policy.json")))
+        if policy_refs:
+            policy["source_refs"] = policy_refs
+        json.dump(policy, open(os.path.join(root, "deploy/host/trust/policy.json"), "w"))
+        manifest = "".join(f"f\t0755\t{V.sha256_file(os.path.join(root, 'deploy/host/bin', t))}\tdeploy/host/bin/{t}\n" for t in self.tools)
+        manifest += f"f\t0644\t{V.sha256_file(os.path.join(root, 'deploy/host/trust/policy.json'))}\tdeploy/host/trust/policy.json\n"
+        open(os.path.join(root, V.MANIFEST), "w").write(manifest)
+        import hashlib
+        info = {"commit": COMMIT, "release_id": rid, "manifest_sha256": hashlib.sha256(manifest.encode()).hexdigest()}
+        if variant:
+            info["harness_variant"] = True
+        json.dump(info, open(os.path.join(root, V.RELEASE_JSON), "w"))
+        return tarball(root, os.path.join(d, "r.tar.gz"))
+
+    def run_bootstrap(self, tgz):
+        import subprocess
+        out = os.path.join(self.d.name, "t0-" + os.urandom(4).hex())
+        r = subprocess.run([sys.executable, "-I", self.script, "extract", tgz, out], capture_output=True, text=True)
+        return r, out
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def test_formal_release_extracts(self):
+        r, out = self.run_bootstrap(self.build())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(os.listdir(out)), sorted(self.tools + ("policy.json",)))
+
+    def test_harness_policy_refused(self):
+        r, out = self.run_bootstrap(self.build(policy_refs=["refs/pull/1/merge"]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not the formal policy", r.stderr)
+        self.assertFalse(os.path.exists(out))
+
+    def test_harness_variant_refused(self):
+        for kw in ({"rid": COMMIT + "-tools"}, {"variant": True}):
+            r, out = self.run_bootstrap(self.build(**kw))
+            self.assertNotEqual(r.returncode, 0, kw)
+            self.assertIn("not a formal release", r.stderr)
+            self.assertFalse(os.path.exists(out))
 
 
 class Lint(unittest.TestCase):

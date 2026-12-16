@@ -127,6 +127,8 @@ python3 -I "$here/t0-bootstrap.py" extract "$tarball" "$work/t0" > "$logdir/t0-b
 for t in "${t0_tools[@]}"; do install -o root -g root -m 0755 "$work/t0/$t" "$sbin/$t"; done
 install -d -m 0755 -o root -g root /etc/language-ai/trust
 install -o root -g root -m 0644 "$work/t0/policy.json" /etc/language-ai/trust/policy.json
+check "the bootstrap refuses a harness variant (harness-only policy, variant id); nothing extracted" \
+  bash -c "! python3 -I '$here/t0-bootstrap.py' extract '$(variant_tgz tools)' '$work/t0-harness' && [ ! -e '$work/t0-harness' ]"
 [ -n "${VALIDATE_TRUSTED_ROOT:-}" ] && install -o root -g root -m 0644 "$VALIDATE_TRUSTED_ROOT" /etc/language-ai/trust/trusted_root.jsonl
 install -d -m 0700 -o root -g root /var/lib/lap-trust
 "$V" hash-t0 > /var/lib/lap-trust/t0.sha256

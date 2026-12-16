@@ -551,7 +551,12 @@ def release_dir(path: str, releases: str = RELEASES_DIR) -> str:
 
 
 def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
-                  releases: str = RELEASES_DIR, check_owner: bool = True) -> dict:
+                  releases: str = RELEASES_DIR, check_owner: bool = True, full: bool = True) -> dict:
+    """full=True: verified record + complete tree walk (F3/F5).
+    full=False (gate, record-activation; lap-activate runs the full check on the
+    same release first): verified record + RELEASE.json + MANIFEST.v2 digests,
+    no tree walk. Either way RELEASE.json (release_index, commit) must be the
+    exact file that was verified at install time."""
     rel = release_dir(path, releases)
     rid = os.path.basename(rel)
     rec_file = record_path(state_dir, rid)
@@ -561,8 +566,15 @@ def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
         trusted_path(rec_file)
         trusted_path(rel)
     rec = json.load(open(rec_file, encoding="utf-8"))
-    info = verify_tree(rel, policy=policy, release_id=rid)
-    if rec.get("manifest_sha256") != info["manifest_sha256"] or rec.get("commit") != info["commit"]:
+    if full:
+        info = verify_tree(rel, policy=policy, release_id=rid)
+    else:
+        info = json.load(open(os.path.join(rel, RELEASE_JSON), encoding="utf-8"))
+        if info.get("release_id") != rid or sha256_file(os.path.join(rel, MANIFEST)) != info.get("manifest_sha256"):
+            raise Refused(f"{rid} does not match its RELEASE.json")
+    if (rec.get("manifest_sha256") != info["manifest_sha256"] or rec.get("commit") != info["commit"]
+            or rec.get("release_index") != info.get("release_index")
+            or rec.get("release_json_sha256") != sha256_file(os.path.join(rel, RELEASE_JSON))):
         raise Refused(f"{rid} does not match its verified record")
     return {**info, "record": rec}
 
@@ -771,6 +783,7 @@ def main(argv: list) -> int:
             info = json.load(open(os.path.join(target, RELEASE_JSON), encoding="utf-8"))
             rec = {**att, "release_id": info["release_id"], "release_index": info["release_index"],
                    "manifest_sha256": info["manifest_sha256"],
+                   "release_json_sha256": sha256_file(os.path.join(target, RELEASE_JSON)),
                    "policy_sha256": sha256_file(POLICY_PATH), "test_mode": test,
                    "verified_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
             os.makedirs(os.path.join(STATE_DIR, "verified"), mode=0o755, exist_ok=True)
@@ -786,16 +799,16 @@ def main(argv: list) -> int:
         if cmd == "gate":
             allow = "--allow-downgrade" in args
             reason = args[args.index("--reason") + 1] if "--reason" in args else ""
-            info = check_release(args[0], policy=load_policy(for_signature=False))
+            info = check_release(args[0], policy=load_policy(for_signature=False), full=False)
             gate(info, state_dir=STATE_DIR, allow_downgrade=allow, reason=reason)
             return 0
         if cmd == "record-activation":
             policy = load_policy(for_signature=False)
-            new = check_release(args[0], policy=policy)
+            new = check_release(args[0], policy=policy, full=False)
             prev = None
             if len(args) > 1 and args[1]:
                 try:
-                    prev = check_release(args[1], policy=policy)
+                    prev = check_release(args[1], policy=policy, full=False)
                 except Refused:
                     prev = None
             print(record_activation(new, prev, state_dir=STATE_DIR))

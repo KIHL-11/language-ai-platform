@@ -39,6 +39,10 @@ MUTANTS = [
     ("F3 manifest: unlisted files tolerated", "    if want != have:\n", "    if set(want) - set(have):\n"),
     ("F3 manifest: modes not recorded", 'return f"f\\t{mode & ~0o022:04o}\\t{sha256_file(p)}\\t{rel}"', 'return f"f\\t0644\\t{sha256_file(p)}\\t{rel}"'),
     ("F3 manifest: RELEASE.json digest not compared", 'if sha256_file(os.path.join(root, MANIFEST)) != info.get("manifest_sha256"):', "if False:"),
+    ("F7 record: RELEASE.json (release_index) not bound to the verified record",
+     '            or rec.get("release_index") != info.get("release_index")\n'
+     '            or rec.get("release_json_sha256") != sha256_file(os.path.join(rel, RELEASE_JSON))):',
+     "            or False):"),
     ("F3/F5 record: release without verified record accepted", "    if not os.path.isfile(rec_file):\n        raise", "    if False:\n        raise"),
     ("F2 lint: root units may run release code", "            if privileged and not (", "            if False and not ("),
     ("F2 lint: root env files not allowlisted", "        if \"=\" not in line or not APP_ENV_KEY.fullmatch(key):", "        if False:"),
