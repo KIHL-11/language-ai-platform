@@ -31,3 +31,14 @@
 
 1. Owner 已选择干净的替换分支（#121）。是否合并 #121 和 #118、是否关闭 #119，由 Owner 决定。**审核者不合并，协调者也不合并。**
 2. #121 合并后，#120 要合并 main（包含 #119 的最终 HEAD），修复 4 个 MINOR 并接入 `DocumentDependencyMissing`，加入 A7/A9 的 workflow（14 号 §9.3），然后对新 HEAD 做独立复审，并重跑五项必需检查和五个浏览器项目。
+
+## 合并记录（Owner 授权，2026-12-16）
+
+| PR | 合并的 HEAD | merge commit | 合并前核对 |
+|---|---|---|---|
+| #121 | `80f41c5e935f234fc04acd69f09c117a6629a5b9` | `606e8051503e0f3002d369bbf8b28ced7c0819d8` | HEAD 与审核绑定的一致；17/17 success；mergeable clean；用 sha 锁定 merge |
+| #118 | `8795cdd70acae50791a308b8d3335839941a3318` | `af43595280fcb1b1170e9ea14bfd273a32109054` | ruleset 要求分支 up-to-date，所以先合并 main 606e805（签名的 `--no-ff`，合并干净），净差异仍是已审核的那 4 个文件。本地组合运行：1182 passed / 9 allowed / 0 failed。CI 17/17 success（mobile-chromium 第一次运行时 apt 访问 packages.microsoft.com 返回 403，浏览器没装上，只重跑这个 job 后为 11 passed / 1 skipped）；用 sha 锁定 merge |
+
+- 合并后 main 为 `af43595`，check-runs 15/15 success，包括五个浏览器项目。
+- #119 已被 #121 取代，保持 Draft，没有合并；是否关闭由 Owner 决定。
+- 下一步是 #120：合并 main af43595，然后修复 4 个 MINOR，接入 `DocumentDependencyMissing`，加入 A7/A9 workflow，最后独立复审并运行完整 CI。
