@@ -77,7 +77,10 @@ rm -rf /var/lib/lap-trust /etc/language-ai/trust /etc/language-ai/test-mode /dev
 id lap >/dev/null 2>&1 || useradd --system --home-dir /var/lib/language-ai --shell /usr/sbin/nologin lap
 install -d -m 0755 /opt/language-ai /opt/language-ai/releases /etc/language-ai
 # The build steps may have created these as the runner user: T0 requires root-owned parents.
-chown root:root /opt/language-ai /opt/language-ai/releases; chmod 0755 /opt/language-ai /opt/language-ai/releases
+# GitHub's runner image leaves /opt group/world-writable (tool caches); on a
+# real host it is root:root 0755, which the T0 path rule requires all the way up.
+echo "runner /opt before: $(stat -c '%U:%G %a' /opt)"
+chown root:root /opt /opt/language-ai /opt/language-ai/releases; chmod go-w /opt; chmod 0755 /opt/language-ai /opt/language-ai/releases
 # What cloud-init writes on EC2 (deploy/terraform/templates/cloud-init.yaml.tftpl);
 # language-ai-secrets.service requires it and must not start without it.
 cat > /etc/language-ai/instance.env <<ENV
