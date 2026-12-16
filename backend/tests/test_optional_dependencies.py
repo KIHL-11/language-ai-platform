@@ -4,6 +4,7 @@ These tests run in every environment (full install and CORE-only). An absent
 package is simulated with ``sys.modules[name] = None``, which makes Python
 raise the same ModuleNotFoundError a missing install raises.
 """
+import os
 import sys
 
 import pytest
@@ -276,39 +277,177 @@ def test_extract_doc_missing_parser_uses_the_same_503_contract(monkeypatch, name
     assert response.json() == {"detail": OptionalDependencyMissing(capability, module).detail()}
 
 
-def test_transcribe_without_faster_whisper_returns_dependency_missing(monkeypatch, tmp_path):
-    # Review #120 MINOR-3: /api/transcribe used to answer 500 asr_failed in a CORE install.
+
+# ---- T-503-contract: /api/transcribe without faster-whisper / ffmpeg (no mock of the failing step) ----
+
+def _wav_upload():
     import io
     import wave
 
-    def wav_bytes():
-        buffer = io.BytesIO()
-        with wave.open(buffer, "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(1)
-            handle.setframerate(8000)
-            handle.writeframes(b"\x80" * 4000)
-        return buffer.getvalue()
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(1)
+        handle.setframerate(8000)
+        handle.writeframes(b"\x80" * 4000)
+    return {"audio": ("a.wav", buffer.getvalue(), "audio/wav")}
 
-    def fake_to_wav16k(raw, suffix, *_args):  # no ffmpeg needed (CI runners have none)
-        path = tmp_path / "decoded.wav"
-        path.write_bytes(wav_bytes())
-        return str(path)
 
-    monkeypatch.setattr(app_module, "_to_wav16k", fake_to_wav16k)
+def _without_ffmpeg(monkeypatch, tmp_path):
+    """PATH lookup of ffmpeg really fails: PATH is an empty directory."""
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+
+def _asr_slot_is_free():
+    if not app_module.ASR_SLOT.try_acquire():
+        return False
+    app_module.ASR_SLOT.release()
+    return True
+
+
+def _temp_files():
+    import glob
+    import tempfile
+
+    return set(glob.glob(os.path.join(tempfile.gettempdir(), "tmp*")))
+
+
+def _fake_whisper_module(monkeypatch, model_class):
+    import types
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=model_class))
+    monkeypatch.setattr(app_module, "_whisper", None)
+
+
+def test_transcribe_without_whisper_or_ffmpeg_returns_whisper_dependency_missing(monkeypatch, tmp_path):
+    # Review #120 MINOR-3 / Wave 1 T2 (a): the capability is checked before ffmpeg runs.
     monkeypatch.setitem(sys.modules, "faster_whisper", None)
     monkeypatch.setattr(app_module, "_whisper", None)
-    slot_before = app_module.ASR_SLOT.try_acquire()
-    assert slot_before
-    app_module.ASR_SLOT.release()
+    _without_ffmpeg(monkeypatch, tmp_path)
 
-    response = TestClient(app_module.app).post(
-        "/api/transcribe", files={"audio": ("a.wav", wav_bytes(), "audio/wav")}
-    )
+    response = TestClient(app_module.app).post("/api/transcribe", files=_wav_upload())
 
     assert response.status_code == 503
     assert response.json() == {
         "detail": OptionalDependencyMissing("transcription.local_whisper", "faster_whisper").detail()
     }
-    assert app_module.ASR_SLOT.try_acquire()  # the ASR slot was released
-    app_module.ASR_SLOT.release()
+    assert _asr_slot_is_free()
+
+
+def test_transcribe_without_ffmpeg_returns_ffmpeg_dependency_missing(monkeypatch, tmp_path):
+    # (b) whisper present (stub), ffmpeg absent for real: stable 503, slot released, no temp files left.
+    class NeverLoaded:
+        def __init__(self, *_args, **_kwargs):
+            raise AssertionError("the model must not load when the audio cannot be decoded")
+
+    _fake_whisper_module(monkeypatch, NeverLoaded)
+    _without_ffmpeg(monkeypatch, tmp_path)
+    before = _temp_files()
+
+    response = TestClient(app_module.app).post("/api/transcribe", files=_wav_upload())
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": OptionalDependencyMissing("media.ffmpeg", "ffmpeg").detail()}
+    assert _asr_slot_is_free()
+    assert _temp_files() - before == set()
+
+
+def test_transcribe_with_whisper_import_error_inside_the_package_is_500(monkeypatch):
+    # (d) a broken dependency is a real failure, never "not installed": 500 asr_failed
+    # as before, slot released, decoded WAV removed. ffmpeg is replaced by a stub
+    # writer here (CI runners have none); the failure under test is the model.
+    import subprocess as subprocess_module
+    import wave
+
+    class BrokenModel:
+        def __init__(self, *_args, **_kwargs):
+            raise RuntimeError("model file is corrupt")
+
+    produced = []
+
+    def fake_ffmpeg(command, **_kwargs):
+        with wave.open(command[-1], "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(16000)
+            handle.writeframes(b"\x00\x00" * 8000)
+        produced.append(command[-1])
+        return subprocess_module.CompletedProcess(command, 0, b"", b"")
+
+    _fake_whisper_module(monkeypatch, BrokenModel)
+    monkeypatch.setattr(app_module.subprocess, "run", fake_ffmpeg)
+
+    response = TestClient(app_module.app).post("/api/transcribe", files=_wav_upload())
+
+    assert response.status_code == 500
+    assert response.json() == {"ok": False, "code": "asr_failed", "message": "本地识别失败。"}
+    assert _asr_slot_is_free()
+    assert produced and not os.path.exists(produced[0])
+
+
+def test_transcribe_with_a_broken_whisper_package_is_500_not_dependency_missing(monkeypatch):
+    # (d) the package exists but one of ITS imports fails: not reported as missing.
+    import subprocess as subprocess_module
+    import wave
+
+    def fake_ffmpeg(command, **_kwargs):
+        with wave.open(command[-1], "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(16000)
+            handle.writeframes(b"\x00\x00" * 8000)
+        return subprocess_module.CompletedProcess(command, 0, b"", b"")
+
+    import importlib
+
+    real_import_module = importlib.import_module
+
+    def broken_import(name, *args):
+        if name == "faster_whisper":
+            raise ModuleNotFoundError("No module named 'ctranslate2'", name="ctranslate2")
+        return real_import_module(name, *args)
+
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    monkeypatch.setattr(app_module, "_whisper", None)
+    monkeypatch.setattr(app_module, "available", lambda module: True)  # the package "is installed"
+    monkeypatch.setattr(optional.importlib, "import_module", broken_import)
+    monkeypatch.setattr(app_module.subprocess, "run", fake_ffmpeg)
+
+    response = TestClient(app_module.app).post("/api/transcribe", files=_wav_upload())
+
+    assert response.status_code == 500
+    assert response.json()["code"] == "asr_failed"
+    assert _asr_slot_is_free()
+
+
+def test_transcribe_with_full_whisper_stub_keeps_the_existing_success_path(monkeypatch):
+    # (c) dependencies present: unchanged 200 {"ok": True, "text": ...}.
+    import subprocess as subprocess_module
+    import types
+    import wave
+
+    class Model:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def transcribe(self, _path, **_kwargs):
+            return [types.SimpleNamespace(text=" hello ")], None
+
+    def fake_ffmpeg(command, **_kwargs):
+        with wave.open(command[-1], "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(16000)
+            handle.writeframes(b"\x00\x00" * 8000)
+        return subprocess_module.CompletedProcess(command, 0, b"", b"")
+
+    _fake_whisper_module(monkeypatch, Model)
+    monkeypatch.setattr(app_module.subprocess, "run", fake_ffmpeg)
+
+    response = TestClient(app_module.app).post("/api/transcribe", files=_wav_upload())
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "text": "hello"}
+    assert _asr_slot_is_free()

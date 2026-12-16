@@ -508,6 +508,18 @@ def _transcribe_text(wav_path: str) -> str:
     return " ".join(s.text.strip() for s in segs).strip()
 
 
+_local_transcribe_text = _transcribe_text
+FFMPEG_CAPABILITY = "media.ffmpeg"
+
+
+def _local_whisper_missing() -> bool:
+    # The built-in recogniser needs faster-whisper. Checked before the ASR slot and
+    # before ffmpeg runs, so a CORE-only install answers a stable 503 without doing
+    # any transcode work and no slot can leak. (A replaced _transcribe_text is a
+    # different recogniser and brings its own dependencies.)
+    return _transcribe_text is _local_transcribe_text and not available("faster_whisper")
+
+
 def _wav_seconds(wav_path: str) -> float:
     with wave.open(wav_path, "rb") as handle:
         return handle.getnframes() / float(handle.getframerate() or 1)
@@ -521,6 +533,8 @@ async def api_transcribe(
     raw = await resource_limits.read_upload_capped(audio, RESOURCE_LIMITS.transcribe_max_bytes)
     if not raw:
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到音频。"})
+    if _local_whisper_missing():
+        raise OptionalDependencyMissing(LOCAL_WHISPER_CAPABILITY, "faster_whisper")
     if not ASR_SLOT.try_acquire():
         raise resource_limits.asr_busy()
     suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
@@ -528,7 +542,12 @@ async def api_transcribe(
     try:
         # "-t" bounds ffmpeg's decode work; the decoded WAV length is the duration
         # check, because container headers can lie (or, for MediaRecorder WebM, be absent).
-        wav = await run_in_threadpool(_to_wav16k, raw, suffix, max_seconds + 1)
+        try:
+            wav = await run_in_threadpool(_to_wav16k, raw, suffix, max_seconds + 1)
+        except FileNotFoundError as exc:
+            if exc.filename != "ffmpeg":  # only the missing ffmpeg binary is "not installed"
+                raise
+            raise OptionalDependencyMissing(FFMPEG_CAPABILITY, "ffmpeg") from exc
         if _wav_seconds(wav) > max_seconds:
             raise resource_limits.limit_error(
                 422, "audio_too_long", f"Audio longer than {max_seconds} seconds is not accepted.")

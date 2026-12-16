@@ -193,6 +193,7 @@ def test_second_concurrent_transcription_is_rejected_with_retry_after(
     assert int(results["second"].headers["retry-after"]) > 0
 
 
+@pytest.mark.local_ai  # V2-R1: the built-in recogniser's capability is checked before ffmpeg
 @MODES
 def test_transcribe_failures_do_not_leak_paths_or_exception_text(monkeypatch, mode):
     _use_mode(monkeypatch, mode)
@@ -913,6 +914,7 @@ def test_r1_new_limit_defaults():
     assert limits.doc_max_chars == 1_000_000
 
 
+@pytest.mark.local_ai  # V2-R1: the built-in recogniser's capability is checked before ffmpeg
 @pytest.mark.parametrize(
     "failure",
     [
