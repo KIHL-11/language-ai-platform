@@ -106,8 +106,10 @@ ENDPOINTS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/tts"): (TTS_EDGE,),
     ("POST", "/api/transcribe"): (LOCAL_WHISPER, FFMPEG),
     ("POST", "/api/assess"): (AZURE_ASSESSMENT, FFMPEG),
-    ("POST", "/api/extract"): (URL_EXTRACTION,),
-    ("POST", "/api/lesson/from-url"): (URL_EXTRACTION,),
+    # The media download always runs yt-dlp's FFmpegExtractAudio postprocessor.
+    # The Whisper fallback (no usable subtitles) is conditional, so not a precondition.
+    ("POST", "/api/extract"): (URL_EXTRACTION, FFMPEG),
+    ("POST", "/api/lesson/from-url"): (URL_EXTRACTION, FFMPEG),
     ("POST", "/api/media/discover"): (MEDIA_DISCOVERY,),
     ("POST", "/api/chunks/search"): (SEMANTIC_RETRIEVAL,),
     ("POST", "/api/extract-doc"): tuple(capability for _module, capability in DOCUMENT_PARSERS.values()),
@@ -135,6 +137,18 @@ def ensure_installed(name: str) -> None:
     missing = missing_dependency(name)
     if missing is not None:
         raise OptionalDependencyMissing(name, missing)
+
+
+def ffmpeg_not_found(exc: FileNotFoundError) -> bool:
+    """Did running ffmpeg fail because ffmpeg is not installed?
+
+    POSIX names the missing executable in ``exc.filename``; Windows (WinError 2)
+    leaves it None, so fall back to the PATH lookup the report itself uses.
+    Any other missing file (a temp file, say) is a real error.
+    """
+    if exc.filename == "ffmpeg":
+        return True
+    return exc.filename is None and missing_dependency(FFMPEG) is not None
 
 
 def _closed_by_profile(capability: Capability, mode: DeploymentMode) -> bool:

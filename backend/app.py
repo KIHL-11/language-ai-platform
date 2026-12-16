@@ -22,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from services.media import extractor as media_extractor
 from services.media.extractor import extract_media
 from services.runtime import capabilities
 from services.runtime.optional import OptionalDependencyMissing, require
@@ -299,6 +300,8 @@ class ExtractReq(BaseModel):
 
 @app.post("/api/extract")
 def api_extract(req: ExtractReq, _storage: PersonalStorageDependency):    # 用同步函数，FastAPI 自动丢线程池（yt-dlp/whisper 是阻塞的）
+    if extract_media is media_extractor.extract_media:  # a replaced extractor brings its own dependencies
+        media_extractor.ensure_runnable()
     try:
         return extract_media(
             req.url,
@@ -448,7 +451,7 @@ async def api_assess(_access: ProviderAccessDependency,
         except FileNotFoundError as exc:
             # The real PATH lookup is the ffmpeg check (tests and CI fake subprocess.run);
             # capabilities.report() uses the same lookup through shutil.which.
-            if exc.filename != "ffmpeg":
+            if not capabilities.ffmpeg_not_found(exc):
                 raise
             raise OptionalDependencyMissing(FFMPEG_CAPABILITY, "ffmpeg") from exc
         return await run_in_threadpool(_assess, wav, reference_text, language)
@@ -567,7 +570,7 @@ async def api_transcribe(
         try:
             wav = await run_in_threadpool(_to_wav16k, raw, suffix, max_seconds + 1)
         except FileNotFoundError as exc:
-            if exc.filename != "ffmpeg":  # only the missing ffmpeg binary is "not installed"
+            if not capabilities.ffmpeg_not_found(exc):  # only a missing ffmpeg is "not installed"
                 raise
             raise OptionalDependencyMissing(FFMPEG_CAPABILITY, "ffmpeg") from exc
         if _wav_seconds(wav) > max_seconds:
@@ -652,7 +655,10 @@ async def api_extract_doc(
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到文件。"})
     name = doc.filename or ""
     ext = os.path.splitext(name)[1].lower()
-    if ext in DOCUMENT_CAPABILITIES:  # same check the worker child makes, before a slot or a child
+    # Same module check the worker child makes, before a slot or a child is spent. The
+    # child runs with -E -s, so a parser reachable only via PYTHONPATH or user site-packages
+    # passes here and still answers the child's own 503 dependency_missing.
+    if ext in DOCUMENT_CAPABILITIES:
         capabilities.ensure_installed(DOCUMENT_CAPABILITIES[ext])
     if not EXTRACT_DOC_SLOT.try_acquire():
         raise resource_limits.document_busy()

@@ -335,3 +335,109 @@ def test_assess_body_limit_still_applies(monkeypatch):
         data={"reference_text": "hello"},
     )
     assert response.status_code == 413
+
+
+# ---- media.url_extraction needs ffmpeg too (FFmpegExtractAudio postprocessor) ----
+
+def _stand_in_yt_dlp(monkeypatch, constructed):
+    from services.media import extractor
+
+    class YoutubeDL:
+        def __init__(self, *_args, **_kwargs):
+            constructed.append(True)
+            raise AssertionError("yt-dlp must not run when the download cannot be post-processed")
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=YoutubeDL))
+    monkeypatch.setitem(sys.modules, "yt_dlp.utils", types.SimpleNamespace(
+        DownloadError=type("DownloadError", (Exception,), {}), download_range_func=lambda *a: None))
+    for name in ("YoutubeDL", "DownloadError", "download_range_func"):
+        if name in vars(extractor):
+            monkeypatch.delitem(vars(extractor), name)
+        else:  # cached during this test: make sure it does not outlive it
+            monkeypatch.setitem(vars(extractor), name, None)
+            monkeypatch.delitem(vars(extractor), name)
+
+
+URL_ROUTES = [
+    ("/api/extract", {"url": "https://youtu.be/abc"}),
+    ("/api/lesson/from-url", {"url": "https://youtu.be/abc", "source_language": "en"}),
+]
+
+
+@pytest.mark.parametrize("path,body", URL_ROUTES)
+def test_url_extraction_without_ffmpeg_is_dependency_missing_before_any_download(
+        monkeypatch, tmp_path, path, body):
+    # Before V2-05: yt-dlp downloaded the media, then the postprocessor failed -> 400 str(ex).
+    constructed = []
+    _stand_in_yt_dlp(monkeypatch, constructed)
+    _without_ffmpeg(monkeypatch, tmp_path)
+
+    response = _client().post(path, json=body)
+
+    assert response.status_code == 503
+    assert response.json() == _dependency_missing("media.ffmpeg", "ffmpeg")
+    assert constructed == []
+
+
+@pytest.mark.parametrize("path,body", URL_ROUTES)
+def test_url_extraction_without_yt_dlp_and_ffmpeg_names_yt_dlp_first(monkeypatch, tmp_path, path, body):
+    from services.media import extractor
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", None)
+    monkeypatch.setitem(sys.modules, "yt_dlp.utils", None)
+    for name in ("YoutubeDL", "DownloadError", "download_range_func"):
+        monkeypatch.delitem(vars(extractor), name, raising=False)
+    _without_ffmpeg(monkeypatch, tmp_path)
+
+    response = _client().post(path, json=body)
+
+    assert response.status_code == 503
+    assert response.json() == _dependency_missing("media.url_extraction", "yt_dlp")
+
+
+def test_replaced_extractor_brings_its_own_dependencies(monkeypatch, tmp_path):
+    # Existing route tests replace extract_media; no ffmpeg/yt-dlp precondition applies to them.
+    _without_ffmpeg(monkeypatch, tmp_path)
+    monkeypatch.setitem(sys.modules, "yt_dlp", None)
+    monkeypatch.setattr(app_module, "extract_media", lambda *a: {"title": "t", "sentences": []})
+    assert _client().post("/api/extract", json={"url": "https://youtu.be/abc"}).status_code == 200
+
+
+# ---- ffmpeg_not_found: POSIX names the executable, Windows does not ----
+
+def test_ffmpeg_not_found_without_a_filename_uses_the_path_lookup(monkeypatch, tmp_path):
+    from services.runtime import capabilities
+
+    windows_style = FileNotFoundError(2, "The system cannot find the file specified")
+    assert windows_style.filename is None
+    assert capabilities.ffmpeg_not_found(FileNotFoundError(2, "x", "ffmpeg"))
+    assert not capabilities.ffmpeg_not_found(FileNotFoundError(2, "x", "/tmp/input.webm"))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "ffmpeg"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    assert not capabilities.ffmpeg_not_found(windows_style)  # ffmpeg is there: a real error
+    _without_ffmpeg(monkeypatch, tmp_path)
+    assert capabilities.ffmpeg_not_found(windows_style)
+
+
+@pytest.mark.parametrize("route", ["assess", "transcribe"])
+def test_windows_style_missing_ffmpeg_is_dependency_missing(monkeypatch, tmp_path, route):
+    def no_ffmpeg(*_args, **_kwargs):
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    _without_ffmpeg(monkeypatch, tmp_path)
+    monkeypatch.setattr(app_module.subprocess, "run", no_ffmpeg)
+    if route == "assess":
+        _configured(monkeypatch)
+        _with_stand_in_azure(monkeypatch)
+        response = _assess(_client())
+    else:
+        # A replaced recogniser: the local-Whisper precondition does not apply.
+        monkeypatch.setattr(app_module, "_transcribe_text", lambda _path: "hi")
+        response = _client().post("/api/transcribe", files={"audio": ("a.wav", _wav_bytes(), "audio/wav")})
+
+    assert response.status_code == 503
+    assert response.json() == _dependency_missing("media.ffmpeg", "ffmpeg")
