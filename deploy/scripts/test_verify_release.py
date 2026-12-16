@@ -154,6 +154,22 @@ class Signature(unittest.TestCase):
             V.check_attestation([], POLICY, "d" * 64)
 
 
+class BundleCopy(unittest.TestCase):
+    """gh refuses a bundle whose name is not *.json/*.jsonl: the private copy keeps it."""
+    def test_private_copy_keeps_the_bundle_suffix(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, suffix in (("attestation.jsonl", ".jsonl"), ("attestation.json", ".json")):
+                src = os.path.join(d, name)
+                open(src, "w").write("{}\n")
+                self.assertEqual(V.bundle_suffix(src), suffix)
+                dst = V._private_copy(src, os.path.join(d, "incoming"), V.bundle_suffix(src))
+                self.assertTrue(dst.endswith(suffix))
+                self.assertEqual(open(dst).read(), "{}\n")
+                self.assertEqual(stat.S_IMODE(os.stat(dst).st_mode), 0o600)
+            with self.assertRaisesRegex(V.Refused, "json or .jsonl"):
+                V.bundle_suffix(os.path.join(d, "bundle.tar.gz"))
+
+
 class Policy(unittest.TestCase):
     def harness(self, **extra):
         p = json.load(open(os.path.join(REPO, "deploy/host/trust/policy.json")))

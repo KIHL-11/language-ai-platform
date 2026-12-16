@@ -746,9 +746,17 @@ def production_lint() -> list:
 
 
 # ---------------------------------------------------------------- CLI
-def _private_copy(src: str, directory: str) -> str:
+def bundle_suffix(path: str) -> str:
+    """gh accepts a bundle only with a .json or .jsonl name."""
+    for suffix in (".jsonl", ".json"):
+        if path.endswith(suffix):
+            return suffix
+    raise Refused(f"attestation bundle {path} must be a .json or .jsonl file")
+
+
+def _private_copy(src: str, directory: str, suffix: str) -> str:
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    dst = os.path.join(directory, f"{secrets.token_hex(8)}.tar.gz")
+    dst = os.path.join(directory, f"{secrets.token_hex(8)}{suffix}")
     with open(src, "rb") as fi, open(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fo:
         shutil.copyfileobj(fi, fo, 1 << 20)
     return dst
@@ -770,8 +778,9 @@ def main(argv: list) -> int:
             if trusted_root:
                 trusted_path(trusted_root)
             incoming = os.path.join(STATE_DIR, "incoming")
-            tgz = _private_copy(args[0], incoming)
-            bundle = _private_copy(args[2], incoming)
+            suffix = bundle_suffix(args[2])
+            tgz = _private_copy(args[0], incoming, ".tar.gz")
+            bundle = _private_copy(args[2], incoming, suffix)
             try:
                 att = verify_signature(tgz, bundle, policy, trusted_root)
                 if cmd == "attest-check":
