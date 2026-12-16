@@ -77,15 +77,15 @@
 |---|---|---|---|
 | A1 | 全量依赖解析不变 | `pip install --dry-run --report` 的包名和版本集合在改动前后相同 | x86_64 和 aarch64 |
 | A2 | 全量测试 | 通过数 ≥ 实施前的基线（实施时重新测量并写明环境；参考 #116：706 passed / 356 skipped，无 PG；有 PG 的 CI 以 `audit_skips` 为准），0 failed，没有新增 skip | required CI |
-| A3 | core 测试 | 0 failed，0 skipped；取消选择的数量 = marker 集合 | core job |
-| A4 | core venv 体积（只含运行时依赖，**不含 pip**，Owner 2026-12-16） | **≤ 160 MB**（Owner 于 2026-12-15 从 120 MB 放宽。依据：#120 实测 149 MB，其中 numpy 和 numpy.libs 占 64 MB；numpy 保留在 CORE，不改为延迟导入） | 两种架构 |
-| A5 | 空载 RSS | core ≤ 160 MB（10 号 lite 为 114 MB） | uvicorn，单 worker，启动后 30 秒 |
-| A6 | 轻负载 RSS | core 在 100 次轻请求（50 次 IPA、50 次分词）之后 ≤ 300 MB（10 号为 219 MB） | 同上 |
-| A7 | 冷启动 | core 从 `systemctl start` 到 `/api/health` 返回 200 ≤ 5 秒（**新指标，需要实测确定基线**） | Oracle 规格的 2 OCPU VM 或同等规格的 CI runner |
+| A3 | core 测试 | 0 failed；skip 按 §9.1 判定（零新增、零非授权，9 项允许跳过单列）；取消选择的集合 = marker 集合 | core job，x86_64 和 aarch64 |
+| A4 | core venv 磁盘占用（只含运行时依赖，**不含 pip**，Owner 2026-12-16；测量方法见 §9.2） | **≤ 160 MiB**（Owner 于 2026-12-15 从 120 MB 放宽。依据：#120 实测 149 MB，其中 numpy 和 numpy.libs 占 64 MB；numpy 保留在 CORE，不改为延迟导入） | 两种架构 |
+| A5 | 空载 RSS | core ≤ 160 MiB（10 号 lite 为 114 MB） | uvicorn，单 worker，启动后 30 秒 |
+| A6 | 轻负载 RSS | core 在 100 次轻请求（50 次 IPA、50 次分词）之后 ≤ 300 MiB（10 号为 219 MB） | 同上 |
+| A7 | 冷启动 | core 从 `systemctl start`（或 `systemd-run`）返回到 `/api/health` 第一次返回 200 ≤ 5 秒；每轮前 drop_caches，50 ms 轮询，3 次中位数（§9.3）。受限 CI runner 上的结果记为 A7-proxy，不等于 A7 | Oracle 规格的 2 OCPU VM 或同等规格的 CI runner |
 | A8 | 行为不变 | 全量环境中 `/api/tts`、`/api/voices`、URL 提取、本地 Whisper 的现有测试全部通过，并且没有修改断言 | required CI |
-| A9 | aarch64 | A3–A6 在 aarch64 上测量并记录（10 号只测了 x86_64） | #106 的 aarch64 job，或 Oracle A1 |
+| A9 | aarch64 | A1、A3–A6 在 aarch64 上测量，并且**全部**达标后才能关闭；A7 按 §9.3（10 号只测了 x86_64） | #106 的 aarch64 job，`ubuntu-24.04-arm`，或 Oracle A1 |
 
-测量方法：RSS 用 `/proc/<pid>/status` 中的 `VmRSS`，每个点取 3 次的中位数；写明 Python 版本、架构、CPU 型号和提交 SHA。**不得**引用不是自己测出来的数字（AGENTS.md）。
+测量方法：单位一律为 MiB（1 MiB = 1,048,576 字节；本节旧数字中的“MB”按 MiB 理解）。RSS 用 `/proc/<pid>/status` 中的 `VmRSS`，每个点取 3 次的中位数；写明 Python 版本、架构、CPU 型号和提交 SHA。**不得**引用不是自己测出来的数字（AGENTS.md）。
 
 ## 7. 交付顺序（每一步都是可独立评审的小 PR）
 
@@ -119,7 +119,7 @@ A3 的判定改为以下三条，都必须满足：
 
 > 此前“0 skipped”的写法与实际的 9 项允许跳过不一致，现予以纠正。#120 的实测结果 1105 passed / 9 allowed / 0 unexpected / 12 deselected 满足修正后的 A3。
 
-### 9.2 A4 测量的统一口径（阈值保持 Owner 已确定的 ≤ 160 MB）
+### 9.2 A4 测量的统一口径（阈值保持 Owner 已确定的 ≤ 160 MiB）
 
 | 项目 | 规定 |
 |---|---|
@@ -149,7 +149,7 @@ A3 的判定改为以下三条，都必须满足：
 
 **规格符合性**
 
-- **A9（aarch64）**：`ubuntu-24.04-arm` 的测量结果**直接满足 A9**（规格写明“#106 的 aarch64 job，或 Oracle A1”）。
+- **A9（aarch64）**：`ubuntu-24.04-arm` 属于规格允许的环境（“#106 的 aarch64 job，或 Oracle A1”）。但 A9 只有在该环境上 A1、A3、A4、A5、A6 **全部达标**后才能关闭；任何一项未测或不达标，A9 保持 OPEN。
 - **A7**：规格要求“Oracle 规格的 2 OCPU VM，或同等规格的 CI runner”。托管 runner 是 4 vCPU；用 `CPUQuota=200%` 把 CPU 限到 2 核，用 `MemoryMax=12G` 对应 12 GB。这是**受限代理环境**，不等于真实的 A1 VM。
   - 本方案把这个代理环境的结果记为 **A7-proxy**。
   - **A7 本身保持 NOT MEASURED**，直到 Owner 明确接受“受限 CI runner”属于规格中的“同等规格 CI runner”。
@@ -157,4 +157,18 @@ A3 的判定改为以下三条，都必须满足：
 
 **无法取得环境时**：如果 arm runner 不可用（排队超时、额度不足），A9 保持 NOT MEASURED，不用 x86_64 的结果代替。
 
-**实施时机**：#120 的独立审核结论绑定在当前 HEAD 上，所以这个 workflow 要等审核完成、#119 合并，并且 #120 完成基线更新之后，作为新的提交加入；之后需要对新 HEAD 重新审核。
+**实施记录（2026-12-16）**：该 workflow 已在 #120 中加入（160ccea 起），并按 Owner 决定改为无 pip 的 CORE venv；按 Owner 的 Final Remediation Gate 补充 aarch64 上的 A1 和 A3。A7-proxy 与真实服务器验收分别记录，不宣称 Oracle 部署已验证。
+
+**实施时机（原计划）**：#120 的独立审核结论绑定在当前 HEAD 上，所以这个 workflow 要等审核完成、#119 合并，并且 #120 完成基线更新之后，作为新的提交加入；之后需要对新 HEAD 重新审核。
+
+### 9.4 §6 与 §9 的口径统一（2026-12-16）
+
+§6 的表格已按 §9 改写，二者不再有冲突；如仍有不一致，以 §9 为准。
+
+| 项目 | 统一口径 |
+|---|---|
+| 允许跳过 | 只有 `audit_skips.py` 的 `ALLOWED_SKIPS`（当前 9 项 `test_dictionary_real_data`）；单独统计，不计入通过或失败 |
+| 单位 | MiB |
+| A4 | 无 pip 的 CORE venv，`du -s --block-size=1M` 判定；同时记录 apparent size 和含 pip 的旧口径参考值 |
+| A7 | `systemctl start`/`systemd-run` 返回 → `/api/health` 首个 200；drop_caches；50 ms 轮询；3 次中位数。受限 runner 记为 A7-proxy |
+| A9 | aarch64 上 A1、A3–A6 全部达标才关闭 |
