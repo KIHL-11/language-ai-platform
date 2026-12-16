@@ -157,6 +157,16 @@ jobs:
             --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners --format json \
             | python3 -c 'import json,sys; r=json.load(sys.stdin)[0]["verificationResult"]; c=r["signature"]["certificate"]; print({k: c.get(k) for k in ("sourceRepositoryURI","sourceRepositoryRef","sourceRepositoryDigest","buildSignerURI","runnerEnvironment")}); print("subjects:", len(r["statement"]["subject"]))'
           gh attestation trusted-root > "$RUNNER_TEMP/trusted_root.jsonl"
+          # Diagnostics (non-gating): gh as the host verifier runs it - no token, clean HOME.
+          for root_opt in "" "--custom-trusted-root $RUNNER_TEMP/trusted_root.jsonl"; do
+            h="$(mktemp -d)"
+            # shellcheck disable=SC2086
+            env -i PATH=/usr/bin:/bin HOME="$h" GH_CONFIG_DIR="$h/gh" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
+              gh attestation verify "$tarball" --bundle "$RUNNER_TEMP/dist/attestation.jsonl" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yml" --deny-self-hosted-runners \
+              --format json $root_opt > "$h/out" 2> "$h/err"; echo "no-token verify ${root_opt:+(custom root)}: exit $?"
+            tail -5 "$h/err"; head -c 300 "$h/out"; echo
+          done
           ls -l "$RUNNER_TEMP/dist" "$RUNNER_TEMP/dist/harness" "$RUNNER_TEMP/trusted_root.jsonl"
       - name: Foreign-signer attestation of the same tarball (negative test input only)
         id: foreign
@@ -223,3 +233,4 @@ jobs:
           sudo journalctl -u language-ai -u language-ai-secrets -u caddy --no-pager -n 300 || true
           sudo journalctl -u language-ai -u language-ai-media-check --no-pager | head -40 || true
           sudo systemctl show -p EnvironmentFiles language-ai || true
+          sudo cat "$RUNNER_TEMP/validate-logs/sec07.log" 2>/dev/null || true

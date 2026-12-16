@@ -58,6 +58,7 @@ check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else
 host=localhost; port=8443; origin="https://$host:$port"
 work="$(mktemp -d)"; chmod 0755 "$work"
 logdir="${VALIDATE_LOG_DIR:-$work/logs}"; mkdir -p "$logdir"
+exec 3>&1   # SEC-07 diagnostics reach the job log although check() silences its command
 
 # ---------------------------------------------------------------- host layout
 # Clean leftovers of a previous validation run on this throwaway host.
@@ -114,12 +115,12 @@ no_escapes() { ! compgen -G '/var/tmp/lap-evil-*' >/dev/null && ! compgen -G '/o
 rejected() {
   local before out; before="$(releases_now)"
   out="$("$V" install "$1" --bundle "$2" 2>&1)" && { echo "UNEXPECTED ACCEPT $1" >> "$sec07log"; return 1; }
-  printf '%s: %s\n' "$(basename "$1")" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /'
+  printf '%s: %s\n' "$(basename "$1")" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
   grep -Eq "$3" <<<"$out" && [ "$(releases_now)" = "$before" ] && no_sentinels && no_escapes
 }
 install_ok() {
   local out; out="$("$V" install "$1" --bundle "$bundle" 2>&1)"
-  printf '%s: %s\n' "$(basename "$1")" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /'
+  printf '%s: %s\n' "$(basename "$1")" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
   [ "$(tail -1 <<<"$out")" = "/opt/language-ai/releases/$2" ] && "$V" check "/opt/language-ai/releases/$2" >/dev/null; }
 
 # T0 bootstrap (deploy/README.md "Trust anchor", section 6.4). The workflow
@@ -199,14 +200,17 @@ for kind_re in "dotdot:'\.\.' component" "abs:absolute member" "hardlink:hard li
   check "signed archive with an unsafe member refused before writing anything ($kind)" rejected "$hdir/evil-$kind-$arch.tar.gz" "$bundle" "${kind_re#*:}"
 done
 offline_ok() {
-  [ -s "${VALIDATE_TRUSTED_ROOT:-}" ] || { echo "  sec07| no VALIDATE_TRUSTED_ROOT"; return 1; }
+  [ -s "${VALIDATE_TRUSTED_ROOT:-}" ] || { echo "  sec07| no VALIDATE_TRUSTED_ROOT" >&3; return 1; }
   install -o root -g root -m 0644 "$VALIDATE_TRUSTED_ROOT" /etc/language-ai/trust/trusted_root.jsonl
   local out rc=0; out="$(unshare -n "$V" attest-check "$tarball" --bundle "$bundle" 2>&1)" || rc=$?
-  printf 'offline: rc=%s %s\n' "$rc" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /'
+  printf 'offline: rc=%s %s\n' "$rc" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
   rm -f /etc/language-ai/trust/trusted_root.jsonl
   [ "$rc" = 0 ] && [ "$(tail -1 <<<"$out")" = "$sha" ]; }
 check "offline verification with the installed trusted root (no network namespace)" offline_ok
 check "signed release verified and installed by the T0 verifier (harness policy)" install_ok "$tarball" "$sha"
+# Everything below needs the verified release: stop here instead of cascading
+# into the time limit.
+[ -f "/var/lib/lap-trust/verified/$sha.json" ] || { echo "ABORT: the release could not be verified and installed; $fail failure(s) so far"; exit 1; }
 check "an existing release is never overwritten (immutable releases)" rejected "$tarball" "$bundle" "already exists"
 check "installed release is root:root and not writable by group/other" bash -c "[ -z \"\$(find '$rel' \\( ! -user root -o ! -group root -o \\( -perm /022 ! -type l \\) -o -perm /6000 \\) -print -quit)\" ]"
 check "venv and Python bytecode are covered by the manifest" bash -c "grep -qP '\tvenv/bin/python\$' '$rel/MANIFEST.v2' && grep -qP '\.pyc\$' '$rel/MANIFEST.v2' && grep -qP '^f\t0755\t' '$rel/MANIFEST.v2'"
