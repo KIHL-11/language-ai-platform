@@ -10,7 +10,8 @@ no dev dependencies, no tests run in it) and the backend started from it:
   pip added back is recorded as a reference only, never judged.
 - A5: VmRSS of the uvicorn process 30 s after start. Threshold <= 160 MiB.
 - A6: VmRSS after 50 /api/ipa + 50 /api/segment requests. Threshold <= 300 MiB.
-- A7-proxy: from the start command returning to the first /api/health 200,
+- A7-proxy: from the start command (systemd-run) returning to the first
+  /api/health 200 (judged; the time from invoking it is recorded as well),
   polled every 50 ms, after `sync; echo 3 > /proc/sys/vm/drop_caches`.
   Threshold <= 5 s. Under systemd the unit gets CPUQuota=200% and
   MemoryMax=12G and runs as a non-root user: a constrained proxy of the
@@ -279,9 +280,11 @@ def main() -> int:
     try:
         for _ in range(3):
             launcher.prepare()
-            started = time.monotonic()
+            invoked = time.monotonic()
             launcher.start()
-            startup = wait_healthy(started)
+            started = time.monotonic()  # spec 14 section 9.3: timed from when the start command returns
+            healthy_at = started + wait_healthy(started)
+            startup = healthy_at - started
             time.sleep(max(0.0, 30.0 - (time.monotonic() - started)))
             pid = launcher.pid()
             idle = rss_mib(pid)
@@ -292,6 +295,7 @@ def main() -> int:
                                          "answer": "the quick brown fox jumps over the lazy dog"})
             loaded = rss_mib(pid)
             report["runs"].append({"startup_to_health_s": round(startup, 3),
+                                   "invoke_to_health_s": round(healthy_at - invoked, 3),
                                    "idle_rss_MiB": round(idle, 1), "loaded_rss_MiB": round(loaded, 1)})
             launcher.stop()
         launcher.prepare()
