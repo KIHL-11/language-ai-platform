@@ -26,3 +26,14 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 ## 3. 不变的约束
 
 不合并、不发布正式 Release、不执行 AWS apply、不创建付费资源、不修改 Ruleset、不执行真实数据库迁移、不操作真实学习数据。所有 PR 保持 Draft。
+
+## 4. Owner 停止了 Lane A、B、C（2026-12-16）
+
+| Lane | 停止时的状态 |
+|---|---|
+| A | 只完成了第 0 步：签名的 `--no-ff` merge `32a7e20`（parents `173c8c6`、`69f5fd4`，verified），**已推送到 #106**，#106 仍为 Draft。F1–F8 一项都没有实施，也没有新的 CI 结论。worktree `wt-a2w` 干净 |
+| A2 | 没有开始 |
+| B | 分支 `claude/v2-05-capabilities` **没有推送**，也没有开 PR。worktree `wt-b3` 中有未提交、未审核的进行中改动：`app.py`、`embedder.py`、`retriever.py`、新的 `runtime/capabilities.py` 和测试。保留在本地，没有提交 |
+| C | 只读核查进行到一半，没有产出报告；没有写入 #110 或 #113 |
+
+在 Owner 给出新的指示之前，不重新启动任何 Lane。
