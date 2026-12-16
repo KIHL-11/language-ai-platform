@@ -218,3 +218,59 @@ def test_synthesize_collects_audio_and_word_marks(monkeypatch):
     assert audio == b"abc"
     assert marks == [{"t": 0.5, "d": 0.25, "w": "hi"}]
     assert captured == {"text": "hi", "voice": "en-US-AvaNeural", "rate": "+20%", "boundary": "WordBoundary"}
+
+
+def test_cloud_tts_without_edge_tts_does_not_spend_the_rate_limit(monkeypatch):
+    # Review #120 MINOR-1: a dependency_missing 503 must not consume TTS quota,
+    # and an exhausted budget must never turn the stable 503 into a 429.
+    from services.auth.identity import AuthenticatedPrincipal, get_trusted_identity_verifier
+    from services.limits import SlidingWindowLimiter
+
+    _without_edge_tts(monkeypatch)
+    limiter = SlidingWindowLimiter(1)
+    monkeypatch.setattr(app_module, "TTS_CLOUD_LIMITER", limiter)
+    monkeypatch.setenv("LANGUAGE_AI_DEPLOYMENT_MODE", "cloud")
+    principal = AuthenticatedPrincipal(
+        user_id="owner-a", session_id="session-owner-a", authentication_method="synthetic-test"
+    )
+    monkeypatch.setitem(
+        app_module.app.dependency_overrides, get_trusted_identity_verifier, lambda: (lambda _request: principal)
+    )
+    app_module._cache.clear()
+    client = TestClient(app_module.app)
+    for text in ("one", "two", "three"):
+        response = client.post("/api/tts", json={"text": text})
+        assert response.status_code == 503
+        assert response.json() == {"detail": OptionalDependencyMissing("tts.edge", "edge_tts").detail()}
+    assert limiter.check("owner-a") is None  # the whole budget is still available
+
+
+def _block_parser_in_document_worker(monkeypatch, module):
+    from services import document_worker
+
+    code = (
+        "import runpy, sys; sys.modules[%r] = None; "
+        "runpy.run_module('services.document_worker', run_name='__main__')" % module
+    )
+    monkeypatch.setattr(document_worker, "_CHILD_ARGS", ("-E", "-s", "-c", code))
+
+
+@pytest.mark.parametrize(
+    ("name", "payload", "module", "capability"),
+    [
+        ("a.pdf", b"%PDF-1.4\n%%EOF\n", "pypdf", "document.pdf"),
+        ("a.docx", b"PK\x05\x06" + b"\x00" * 18, "docx", "document.docx"),
+    ],
+)
+def test_extract_doc_missing_parser_uses_the_same_503_contract(monkeypatch, name, payload, module, capability):
+    # V2-04's DocumentDependencyMissing (parser import fails in the worker child)
+    # answers with exactly the OptionalDependencyMissing body.
+    from services.document_worker import DocumentDependencyMissing
+
+    assert DocumentDependencyMissing(capability).detail() == OptionalDependencyMissing(capability, module).detail()
+    _block_parser_in_document_worker(monkeypatch, module)
+    response = TestClient(app_module.app).post(
+        "/api/extract-doc", files={"doc": (name, payload, "application/octet-stream")}
+    )
+    assert response.status_code == 503
+    assert response.json() == {"detail": OptionalDependencyMissing(capability, module).detail()}

@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from services.media.extractor import extract_media
-from services.runtime.optional import OptionalDependencyMissing
+from services.runtime.optional import OptionalDependencyMissing, available
 from services.tts import edge as edge_tts_provider
 from services.schemas.lesson import SourceLanguage
 from services.auth.identity import (
@@ -204,6 +204,15 @@ async def synth(text: str, voice: str, rate: float):
     """合成音频，同时收集每个词的时间点（WordBoundary）。edge-tts 在这里才导入。"""
     return await edge_tts_provider.synthesize(text, voice, rate_to_str(rate))
 
+_edge_synth = synth
+
+
+def _tts_dependency_missing() -> bool:
+    # The built-in Edge provider needs edge-tts. Checked before the cloud limiter so
+    # a CORE-only install answers 503 without spending the caller's TTS quota.
+    # (A replaced `synth` is a different provider and brings its own dependencies.)
+    return synth is _edge_synth and not available("edge_tts")
+
 _cache: dict = {}   # (text, voice, rate) -> (audio, marks)，避免重复合成
 
 @app.get("/api/voices")
@@ -217,6 +226,8 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
     if key in _cache:
         audio, marks = _cache[key]
     else:
+        if _tts_dependency_missing():
+            raise OptionalDependencyMissing(edge_tts_provider.CAPABILITY, "edge_tts")
         if _identity.mode is DeploymentMode.CLOUD:  # cache hits cost no upstream call
             retry_after = TTS_CLOUD_LIMITER.check(_identity.authenticated_user_id or "")
             if retry_after is not None:
