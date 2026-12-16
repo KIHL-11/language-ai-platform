@@ -3,19 +3,38 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import parse_qs, urlsplit
 
-from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError
-
 from services.media.subtitles import get_subtitle_languages, parse_vtt
+from services.runtime.optional import OptionalDependencyMissing, available, require
 from services.schemas.media_discovery import (
     MediaCandidate,
     SubtitleEnrichmentStatus,
     SubtitleKind,
     SubtitleTrackSummary,
 )
+
+
+if TYPE_CHECKING:
+    from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
+
+SUBTITLE_ENRICHMENT_CAPABILITY = "media.subtitle_enrichment"
+
+
+def _default_ydl_factory(*args, **kwargs) -> "YoutubeDL":
+    # yt-dlp is a PROVIDERS dependency, imported on first use, not at import time.
+    return require("yt_dlp", SUBTITLE_ENRICHMENT_CAPABILITY).YoutubeDL(*args, **kwargs)
+
+
+def _is_download_error(error: Exception) -> bool:
+    # Without yt-dlp installed nothing can raise its DownloadError.
+    if not available("yt_dlp"):
+        return False
+    return isinstance(
+        error, require("yt_dlp.utils", SUBTITLE_ENRICHMENT_CAPABILITY).DownloadError
+    )
 
 
 MAX_SUBTITLE_FILE_BYTES = 2 * 1024 * 1024
@@ -110,7 +129,7 @@ def _canonical_youtube_url(candidate: MediaCandidate) -> str | None:
     return value
 
 
-def _is_rate_limited(error: DownloadError) -> bool:
+def _is_rate_limited(error: "DownloadError") -> bool:
     message = str(error).casefold()
     return bool(
         re.search(r"(?:^|\D)429(?:\D|$)", message)
@@ -122,7 +141,7 @@ def _is_rate_limited(error: DownloadError) -> bool:
 class YtDlpSubtitleEnrichmentProvider:
     """Retrieve one known YouTube subtitle track without downloading media."""
 
-    def __init__(self, ydl_factory: Callable[..., YoutubeDL] = YoutubeDL):
+    def __init__(self, ydl_factory: Callable[..., "YoutubeDL"] = _default_ydl_factory):
         self._ydl_factory = ydl_factory
 
     def enrich(
@@ -161,13 +180,15 @@ class YtDlpSubtitleEnrichmentProvider:
             try:
                 with self._ydl_factory(options) as downloader:
                     downloader.extract_info(url, download=True)
-            except DownloadError as exc:
+            except OptionalDependencyMissing:
+                raise
+            except Exception as exc:
+                if not _is_download_error(exc):
+                    return SubtitleEnrichmentResult(status="failed")
                 status: SubtitleEnrichmentStatus = (
                     "rate_limited" if _is_rate_limited(exc) else "failed"
                 )
                 return SubtitleEnrichmentResult(status=status)
-            except Exception:
-                return SubtitleEnrichmentResult(status="failed")
 
             try:
                 root_resolved = root.resolve()

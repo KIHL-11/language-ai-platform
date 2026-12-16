@@ -17,15 +17,14 @@ import wave
 from pathlib import Path
 from typing import Optional
 
-import edge_tts
-from aiohttp import ClientError, ClientResponseError
-from edge_tts.exceptions import EdgeTTSException, NoAudioReceived, WebSocketError
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from services.media.extractor import extract_media
+from services.runtime.optional import OptionalDependencyMissing, available, require
+from services.tts import edge as edge_tts_provider
 from services.schemas.lesson import SourceLanguage
 from services.auth.identity import (
     DeploymentMode,
@@ -44,6 +43,22 @@ MEDIA = BASE / "media"
 FRONTEND_DIST = BASE.parent / "frontend" / "dist"
 MEDIA.mkdir(exist_ok=True)
 app = FastAPI(title="英语听说训练器")
+
+
+def __getattr__(name: str):
+    # The edge-tts / aiohttp exception types used to be imported here at the top;
+    # keep `app.NoAudioReceived` etc. working without importing those packages.
+    if name in edge_tts_provider.EXCEPTION_NAMES:
+        return getattr(edge_tts_provider, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+@app.exception_handler(OptionalDependencyMissing)
+async def optional_dependency_missing(_request: Request, exc: OptionalDependencyMissing):
+    """A CORE-only install lacks this feature's package: stable 503, no stack trace."""
+    return JSONResponse(status_code=503, content={"detail": exc.detail()})
+
+
 RESOURCE_LIMITS = resource_limits.load_resource_limits()  # invalid env -> fail fast
 ASR_SLOT = resource_limits.ConcurrencySlot(RESOURCE_LIMITS.asr_concurrency)
 EXTRACT_DOC_SLOT = resource_limits.ConcurrencySlot(RESOURCE_LIMITS.extract_doc_concurrency)
@@ -186,21 +201,17 @@ def rate_to_str(rate: float) -> str:
     return f"{pct:+d}%"
 
 async def synth(text: str, voice: str, rate: float):
-    """合成音频，同时收集每个词的时间点（WordBoundary）。"""
-    communicate = edge_tts.Communicate(text, voice, rate=rate_to_str(rate), boundary="WordBoundary")
-    audio = bytearray()
-    marks = []
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio.extend(chunk["data"])
-        elif chunk["type"] == "WordBoundary":
-            # offset / duration 单位是 100 纳秒（tick），换算成秒
-            marks.append({
-                "t": chunk["offset"] / 1e7,
-                "d": chunk["duration"] / 1e7,
-                "w": chunk["text"],
-            })
-    return bytes(audio), marks
+    """合成音频，同时收集每个词的时间点（WordBoundary）。edge-tts 在这里才导入。"""
+    return await edge_tts_provider.synthesize(text, voice, rate_to_str(rate))
+
+_edge_synth = synth
+
+
+def _tts_dependency_missing() -> bool:
+    # The built-in Edge provider needs edge-tts. Checked before the cloud limiter so
+    # a CORE-only install answers 503 without spending the caller's TTS quota.
+    # (A replaced `synth` is a different provider and brings its own dependencies.)
+    return synth is _edge_synth and not available("edge_tts")
 
 _cache: dict = {}   # (text, voice, rate) -> (audio, marks)，避免重复合成
 
@@ -215,6 +226,8 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
     if key in _cache:
         audio, marks = _cache[key]
     else:
+        if _tts_dependency_missing():
+            raise OptionalDependencyMissing(edge_tts_provider.CAPABILITY, "edge_tts")
         if _identity.mode is DeploymentMode.CLOUD:  # cache hits cost no upstream call
             retry_after = TTS_CLOUD_LIMITER.check(_identity.authenticated_user_id or "")
             if retry_after is not None:
@@ -230,13 +243,13 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
                 "tts_upstream_timeout",
                 "The pronunciation service did not respond in time.",
             ) from exc
-        except NoAudioReceived as exc:
+        except edge_tts_provider.NoAudioReceived as exc:
             raise _tts_error(
                 502,
                 "tts_no_audio",
                 "The pronunciation service returned no audio.",
             ) from exc
-        except ClientResponseError as exc:
+        except edge_tts_provider.ClientResponseError as exc:
             if exc.status in {401, 403}:
                 raise _tts_error(
                     502,
@@ -248,13 +261,13 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
                 "tts_upstream_error",
                 "The pronunciation service returned an unexpected response.",
             ) from exc
-        except (ClientError, WebSocketError) as exc:
+        except (edge_tts_provider.ClientError, edge_tts_provider.WebSocketError) as exc:
             raise _tts_error(
                 503,
                 "tts_upstream_unavailable",
                 "The pronunciation service could not be reached.",
             ) from exc
-        except EdgeTTSException as exc:
+        except edge_tts_provider.EdgeTTSException as exc:
             raise _tts_error(
                 502,
                 "tts_upstream_error",
@@ -293,6 +306,8 @@ def api_extract(req: ExtractReq, _storage: PersonalStorageDependency):    # 用�
             req.vocals,
             req.source_language,
         )
+    except OptionalDependencyMissing:
+        raise
     except Exception as ex:
         return JSONResponse(status_code=400, content={"error": str(ex)})
 
@@ -473,13 +488,16 @@ _whisper = None
 _whisper_init_lock = threading.Lock()
 
 
+LOCAL_WHISPER_CAPABILITY = "transcription.local_whisper"
+
+
 def _transcribe_text(wav_path: str) -> str:
     """对一小段录音做本地转写，返回整段文字（用于跟读"基础"引擎的文字匹配）。"""
     global _whisper
     if _whisper is None:
         with _whisper_init_lock:
             if _whisper is None:
-                from faster_whisper import WhisperModel
+                WhisperModel = require("faster_whisper", LOCAL_WHISPER_CAPABILITY).WhisperModel
                 _whisper = WhisperModel(
                     WHISPER_MODEL,
                     device="cpu",
@@ -488,6 +506,18 @@ def _transcribe_text(wav_path: str) -> str:
                 )
     segs, _ = _whisper.transcribe(wav_path, language="en", beam_size=1, condition_on_previous_text=False)
     return " ".join(s.text.strip() for s in segs).strip()
+
+
+_local_transcribe_text = _transcribe_text
+FFMPEG_CAPABILITY = "media.ffmpeg"
+
+
+def _local_whisper_missing() -> bool:
+    # The built-in recogniser needs faster-whisper. Checked before the ASR slot and
+    # before ffmpeg runs, so a CORE-only install answers a stable 503 without doing
+    # any transcode work and no slot can leak. (A replaced _transcribe_text is a
+    # different recogniser and brings its own dependencies.)
+    return _transcribe_text is _local_transcribe_text and not available("faster_whisper")
 
 
 def _wav_seconds(wav_path: str) -> float:
@@ -503,6 +533,8 @@ async def api_transcribe(
     raw = await resource_limits.read_upload_capped(audio, RESOURCE_LIMITS.transcribe_max_bytes)
     if not raw:
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到音频。"})
+    if _local_whisper_missing():
+        raise OptionalDependencyMissing(LOCAL_WHISPER_CAPABILITY, "faster_whisper")
     if not ASR_SLOT.try_acquire():
         raise resource_limits.asr_busy()
     suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
@@ -510,13 +542,18 @@ async def api_transcribe(
     try:
         # "-t" bounds ffmpeg's decode work; the decoded WAV length is the duration
         # check, because container headers can lie (or, for MediaRecorder WebM, be absent).
-        wav = await run_in_threadpool(_to_wav16k, raw, suffix, max_seconds + 1)
+        try:
+            wav = await run_in_threadpool(_to_wav16k, raw, suffix, max_seconds + 1)
+        except FileNotFoundError as exc:
+            if exc.filename != "ffmpeg":  # only the missing ffmpeg binary is "not installed"
+                raise
+            raise OptionalDependencyMissing(FFMPEG_CAPABILITY, "ffmpeg") from exc
         if _wav_seconds(wav) > max_seconds:
             raise resource_limits.limit_error(
                 422, "audio_too_long", f"Audio longer than {max_seconds} seconds is not accepted.")
         text = await run_in_threadpool(_transcribe_text, wav)
         return {"ok": True, "text": text}
-    except HTTPException:
+    except (HTTPException, OptionalDependencyMissing):  # CORE-only install: stable 503
         raise
     except (subprocess.CalledProcessError, wave.Error, EOFError) as ex:
         log.warning("transcribe: transcode failed: %r", getattr(ex, "stderr", ex))

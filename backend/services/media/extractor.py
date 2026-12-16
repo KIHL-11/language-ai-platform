@@ -7,9 +7,6 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError, download_range_func
-
 from services.media.subtitles import get_subtitle_languages, parse_vtt_windows
 from services.transcription.local_whisper import get_local_whisper_model, model_name_for_language
 from services.transcript.rolling_captions import (
@@ -17,6 +14,20 @@ from services.transcript.rolling_captions import (
     reconstruct_caption_transcript,
 )
 from services.transcript.utterances import whisper_words_to_utterances
+from services.runtime.optional import LazyExports
+
+# yt-dlp is a PROVIDERS dependency: imported on first use, not with this module.
+# ``extractor.YoutubeDL`` and friends stay module attributes (and patchable).
+_yt_dlp = LazyExports(
+    globals(),
+    "media.url_extraction",
+    {
+        "YoutubeDL": ("yt_dlp", "YoutubeDL"),
+        "DownloadError": ("yt_dlp.utils", "DownloadError"),
+        "download_range_func": ("yt_dlp.utils", "download_range_func"),
+    },
+)
+__getattr__ = _yt_dlp.__getattr__
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -126,6 +137,10 @@ def extract_media(
     vocals: bool = False,
     source_language: str = "en",
 ) -> dict:
+    # Resolved before any work: without yt-dlp this raises OptionalDependencyMissing (503).
+    YoutubeDL = _yt_dlp.get("YoutubeDL")
+    DownloadError = _yt_dlp.get("DownloadError")
+    download_range_func = _yt_dlp.get("download_range_func")
     subtitle_languages = get_subtitle_languages(source_language)
     video_id = uuid.uuid4().hex[:10]
     is_bilibili = "bilibili.com" in url or "b23.tv" in url
