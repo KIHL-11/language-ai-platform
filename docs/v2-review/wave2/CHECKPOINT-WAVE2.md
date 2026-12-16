@@ -1,0 +1,28 @@
+# Wave 2 检查点
+
+## 0. 起点（2026-12-16）
+
+- main `69f5fd48cb995aa35c1bfcc8c5ef20787d9e0232`：#120 的 merge commit，parents 为 `af43595` 和 `46f005f`，与审核绑定的 HEAD 一致，签名已验证。
+- main 合并后 CI 16/16 success，包括五项 required、五个浏览器项目、Backend core-only 和 PostgreSQL 0009/0014。
+
+## 1. 分工与写入范围
+
+| Lane | 分支 / PR | 写入范围 | 状态 |
+|---|---|---|---|
+| A：SEC-07 F1–F8 | `claude/phase9-deployment-engineering`（#106，Draft） | `deploy/`、#106 的 workflow 和文档 | 实施中 |
+| A2：V2-R1 第 7 步 | 同一分支，在 Lane A 推送之后**串行**进行 | 双架构 lockfile、CORE 部署 profile、`requirements-*.txt` 的 paths 过滤 | 等待 Lane A |
+| B：V2-05 / C7 | 新分支 `claude/v2-05-capabilities`（新 Draft PR） | `backend/`（capabilities、503 映射、`/api/assess` 泄漏） | 实施中 |
+| C：Frontend Reliability | 只读；#110 和 #113 不写入 | — | 核查中 |
+| D：Codex 成果恢复 | 只读 | — | 见下 |
+
+Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build-release.sh`。
+
+## 2. Lane D 核查结果
+
+- 所有 63 个 `codex/*` 分支中，最新的提交仍是 `codex/v2-master-design` 2026-12-13 15:12（+0100）。
+- #116 的 HEAD 仍为 `57185541dfe8133e36ecb0c827b5c3ad1d37db59`，changed_files=9。
+- 8 项未推送的成果**没有恢复**，状态为 WAITING-EXTERNAL-INPUT。不重复生成，也不覆盖。
+
+## 3. 不变的约束
+
+不合并、不发布正式 Release、不执行 AWS apply、不创建付费资源、不修改 Ruleset、不执行真实数据库迁移、不操作真实学习数据。所有 PR 保持 Draft。
