@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException
 
 from services.auth.identity import IdentityDependency, PersonalStorageDependency
+from services.media import extractor as media_extractor
 from services.media.extractor import extract_media
 from services.runtime.optional import OptionalDependencyMissing
 from services.schemas.lesson import Lesson
@@ -40,6 +41,8 @@ def generate_lesson(data: dict, _identity: IdentityDependency):
 def generate_lesson_from_url(
     request: LessonFromUrlRequest, _storage: PersonalStorageDependency
 ):
+    if extract_media is media_extractor.extract_media:  # a replaced extractor brings its own dependencies
+        media_extractor.ensure_runnable()
     try:
         extracted = extract_media(
             str(request.url),

@@ -25,6 +25,11 @@ class ChunkRetriever:
             raise ValueError("query must not be empty")
         if top_k < 1:
             raise ValueError("top_k must be at least 1")
+        if isinstance(self.embedder, Embedder):
+            # The built-in embedder needs sentence-transformers; checked before reading
+            # the store so an empty store does not answer 200 where the capability is
+            # reported unavailable. A replaced embedder brings its own dependencies.
+            self.embedder.ensure_installed()
 
         candidates = [
             chunk
