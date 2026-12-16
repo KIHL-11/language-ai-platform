@@ -402,9 +402,13 @@ cp -p "$work/psy.bak" "$psy"
 pyc="$(ls "$rel"/backend/__pycache__/app.*.pyc | head -1)"; cp -p "$pyc" "$work/pyc.bak"; printf 'x' >> "$pyc"
 check "backend bytecode changed after verification is refused" bash -c "! '$V' check '$rel'"
 cp -p "$work/pyc.bak" "$pyc"
-planted="$(dirname "$psy")/__pycache__/lap_planted.cpython-312.pyc"; touch "$planted"
+# The release venv may ship no bytecode for a package (installed without
+# compiling): then __pycache__ itself is planted too, and must be refused.
+pycache="$(dirname "$psy")/__pycache__"; made_pycache=0
+[ -d "$pycache" ] || { mkdir "$pycache"; made_pycache=1; }
+planted="$pycache/lap_planted.cpython-312.pyc"; touch "$planted"
 check "planted, unlisted bytecode in the venv is refused" bash -c "'$V' check '$rel' 2>&1 | grep -q unlisted"
-rm -f "$planted"
+rm -f "$planted"; [ "$made_pycache" = 0 ] || rmdir "$pycache"
 check "the release verifies again once restored" "$V" check "$rel"
 check "harness variant 'broken' (signed) verified and installed" install_ok "$(variant_tgz broken)" "$sha-broken"
 broken="/opt/language-ai/releases/$sha-broken"
