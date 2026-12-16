@@ -37,3 +37,12 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 | C | 只读核查进行到一半，没有产出报告；没有写入 #110 或 #113 |
 
 在 Owner 给出新的指示之前，不重新启动任何 Lane。
+
+## 5. Lane C 完成（只读核查；报告见 `LANE-C-W2-FRONTEND.md`）
+
+- **main `69f5fd4` 前端基线**：本地 Node 22.23.5 下 Vitest 414/414（56 个文件），oxlint 通过，build 通过；CI（Node 24）为 414/414，五个浏览器项目各 11 passed / 1 设计性跳过。
+- **#110 @ `22421d3`**：落后 main 44 个提交，与 main 本地合并无冲突（scratch merge 的 tree 为 `e6df5ef`，没有推送）。合并后 Vitest 436/436，Chromium 项目通过；firefox 和 webkit 引擎本地未安装，没有运行。
+- **真机验收**：Mac Safari M1–M8、iPhone Safari I1–I10、软键盘和 T7-R1 一共 20 项，全部 **NOT VERIFIED**，没有任何证据目录。Playwright WebKit 不能代替。
+- **在 main 上复现**：Speaking overflow 不再复现（#114 已修复）；Dictionary popover 和 scrollend/clamp 的 R1–R4 仍然复现，修复只存在于 #110。
+- **#113**：保持 DO NOT MERGE。T6 审核没有 High 或 Medium 问题；T6-F1 已在 #110 修复，T6-F2（本地运行浏览器矩阵会写入 `backend/storage`）仍未修复，属于低优先级。
+- **需要 Owner 决定**：是否授权把 #110 更新到 main，然后在新 HEAD 上做真机验收。
