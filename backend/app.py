@@ -23,7 +23,8 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from services.media.extractor import extract_media
-from services.runtime.optional import OptionalDependencyMissing, available, require
+from services.runtime import capabilities
+from services.runtime.optional import OptionalDependencyMissing, require
 from services.tts import edge as edge_tts_provider
 from services.schemas.lesson import SourceLanguage
 from services.auth.identity import (
@@ -211,7 +212,7 @@ def _tts_dependency_missing() -> bool:
     # The built-in Edge provider needs edge-tts. Checked before the cloud limiter so
     # a CORE-only install answers 503 without spending the caller's TTS quota.
     # (A replaced `synth` is a different provider and brings its own dependencies.)
-    return synth is _edge_synth and not available("edge_tts")
+    return synth is _edge_synth and capabilities.missing_dependency(edge_tts_provider.CAPABILITY) is not None
 
 _cache: dict = {}   # (text, voice, rate) -> (audio, marks)，避免重复合成
 
@@ -368,9 +369,12 @@ def _to_wav16k(raw: bytes, suffix: str, max_seconds: Optional[float] = None) -> 
                 pass
 
 
+AZURE_CAPABILITY = capabilities.AZURE_ASSESSMENT
+
+
 def _assess(wav_path: str, reference_text: str, language: str) -> dict:
     """对 wav 跑 Azure 发音评测（音素粒度 + 漏读多读 + 韵律），返回结构化结果。阻塞调用，放线程池里跑。"""
-    import azure.cognitiveservices.speech as speechsdk
+    speechsdk = require(capabilities.AZURE_MODULE, AZURE_CAPABILITY)
     speech_config = speechsdk.SpeechConfig(subscription=AZURE_KEY, region=AZURE_REGION)
     audio_config = speechsdk.audio.AudioConfig(filename=wav_path)
     pa = speechsdk.PronunciationAssessmentConfig(
@@ -424,6 +428,10 @@ async def api_assess(_access: ProviderAccessDependency,
                      audio: UploadFile = File(...),
                      reference_text: str = Form(...),
                      accent: str = Form("en-US")):
+    # Order (V2-05): provider gate (dependency above), SDK installed, key configured,
+    # audio present, then ffmpeg when it runs. Installation is reported before configuration
+    # because a key cannot help a server without the SDK.
+    capabilities.ensure_installed(AZURE_CAPABILITY)
     if not AZURE_KEY:
         return JSONResponse(status_code=503, content={
             "ok": False, "error": "not_configured",
@@ -435,13 +443,26 @@ async def api_assess(_access: ProviderAccessDependency,
     language = accent if accent in ("en-US", "en-GB") else "en-US"
     wav = None
     try:
-        wav = await run_in_threadpool(_to_wav16k, raw, suffix)
+        try:
+            wav = await run_in_threadpool(_to_wav16k, raw, suffix)
+        except FileNotFoundError as exc:
+            # The real PATH lookup is the ffmpeg check (tests and CI fake subprocess.run);
+            # capabilities.report() uses the same lookup through shutil.which.
+            if exc.filename != "ffmpeg":
+                raise
+            raise OptionalDependencyMissing(FFMPEG_CAPABILITY, "ffmpeg") from exc
         return await run_in_threadpool(_assess, wav, reference_text, language)
+    except OptionalDependencyMissing:
+        raise
     except subprocess.CalledProcessError as ex:
+        # ffmpeg's stderr names temp paths and the build; it stays in the server log.
+        log.warning("assess: transcode failed: %r", ex.stderr)
         return JSONResponse(status_code=400, content={
-            "ok": False, "error": "transcode", "message": "音频转码失败：" + (ex.stderr or b"").decode("utf-8", "ignore")[-300:]})
-    except Exception as ex:
-        return JSONResponse(status_code=500, content={"ok": False, "error": "assess", "message": str(ex)})
+            "ok": False, "error": "transcode", "message": "音频转码失败。"})
+    except Exception:
+        log.exception("assess: pronunciation assessment failed")
+        return JSONResponse(status_code=500, content={
+            "ok": False, "error": "assess", "message": "发音评测失败，请稍后重试。"})
     finally:
         if wav:
             try: os.unlink(wav)
@@ -488,7 +509,7 @@ _whisper = None
 _whisper_init_lock = threading.Lock()
 
 
-LOCAL_WHISPER_CAPABILITY = "transcription.local_whisper"
+LOCAL_WHISPER_CAPABILITY = capabilities.LOCAL_WHISPER
 
 
 def _transcribe_text(wav_path: str) -> str:
@@ -509,7 +530,7 @@ def _transcribe_text(wav_path: str) -> str:
 
 
 _local_transcribe_text = _transcribe_text
-FFMPEG_CAPABILITY = "media.ffmpeg"
+FFMPEG_CAPABILITY = capabilities.FFMPEG
 
 
 def _local_whisper_missing() -> bool:
@@ -517,7 +538,8 @@ def _local_whisper_missing() -> bool:
     # before ffmpeg runs, so a CORE-only install answers a stable 503 without doing
     # any transcode work and no slot can leak. (A replaced _transcribe_text is a
     # different recogniser and brings its own dependencies.)
-    return _transcribe_text is _local_transcribe_text and not available("faster_whisper")
+    return (_transcribe_text is _local_transcribe_text
+            and capabilities.missing_dependency(LOCAL_WHISPER_CAPABILITY) is not None)
 
 
 def _wav_seconds(wav_path: str) -> float:
@@ -617,6 +639,10 @@ def _document_unreadable(ex: Optional[Exception] = None) -> HTTPException:
         422, "document_unreadable", "文件无法解析，请确认是完整的 PDF 或 .docx 文件。")
 
 
+DOCUMENT_CAPABILITIES = {ext: capability for ext, (_module, capability) in
+                         capabilities.DOCUMENT_PARSERS.items()}
+
+
 @app.post("/api/extract-doc")
 async def api_extract_doc(
     _identity: IdentityDependency, doc: UploadFile = File(...)
@@ -626,6 +652,8 @@ async def api_extract_doc(
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到文件。"})
     name = doc.filename or ""
     ext = os.path.splitext(name)[1].lower()
+    if ext in DOCUMENT_CAPABILITIES:  # same check the worker child makes, before a slot or a child
+        capabilities.ensure_installed(DOCUMENT_CAPABILITIES[ext])
     if not EXTRACT_DOC_SLOT.try_acquire():
         raise resource_limits.document_busy()
     try:
@@ -739,6 +767,17 @@ async def api_ipa(word: str = Query("", max_length=RESOURCE_LIMITS.ipa_max_chars
         return {"ipa": ""}
     ok = bool(res) and "*" not in res and res.strip().lower() != w.lower()
     return {"ipa": res if ok else ""}
+
+
+@app.get("/api/capabilities")
+async def api_capabilities(identity: IdentityDependency):
+    """V2-05 / C7: which optional capabilities this server can serve, and why not.
+
+    Same identity rule as the learning routes (cloud: an authenticated session).
+    Only state codes are returned; whether an Azure key is configured is one
+    reason code, never the key, its tail or the region.
+    """
+    return capabilities.report(identity.mode, configured={AZURE_CAPABILITY: bool(AZURE_KEY)})
 
 
 @app.get("/api/health")
