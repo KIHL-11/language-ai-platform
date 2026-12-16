@@ -78,7 +78,7 @@
 | A1 | 全量依赖解析不变 | `pip install --dry-run --report` 的包名和版本集合在改动前后相同 | x86_64 和 aarch64 |
 | A2 | 全量测试 | 通过数 ≥ 实施前的基线（实施时重新测量并写明环境；参考 #116：706 passed / 356 skipped，无 PG；有 PG 的 CI 以 `audit_skips` 为准），0 failed，没有新增 skip | required CI |
 | A3 | core 测试 | 0 failed，0 skipped；取消选择的数量 = marker 集合 | core job |
-| A4 | core venv 体积（只含运行时依赖，含 pip） | **≤ 160 MB**（Owner 于 2026-12-15 从 120 MB 放宽。依据：#120 实测 149 MB，其中 numpy 和 numpy.libs 占 64 MB；numpy 保留在 CORE，不改为延迟导入） | 两种架构 |
+| A4 | core venv 体积（只含运行时依赖，**不含 pip**，Owner 2026-12-16） | **≤ 160 MB**（Owner 于 2026-12-15 从 120 MB 放宽。依据：#120 实测 149 MB，其中 numpy 和 numpy.libs 占 64 MB；numpy 保留在 CORE，不改为延迟导入） | 两种架构 |
 | A5 | 空载 RSS | core ≤ 160 MB（10 号 lite 为 114 MB） | uvicorn，单 worker，启动后 30 秒 |
 | A6 | 轻负载 RSS | core 在 100 次轻请求（50 次 IPA、50 次分词）之后 ≤ 300 MB（10 号为 219 MB） | 同上 |
 | A7 | 冷启动 | core 从 `systemctl start` 到 `/api/health` 返回 200 ≤ 5 秒（**新指标，需要实测确定基线**） | Oracle 规格的 2 OCPU VM 或同等规格的 CI runner |
@@ -124,12 +124,14 @@ A3 的判定改为以下三条，都必须满足：
 | 项目 | 规定 |
 |---|---|
 | 单位 | **MiB**（1 MiB = 1,048,576 字节）。文档中的 “MB” 一律按 MiB 理解 |
-| 构建 | `python3.12 -m venv /tmp/core-venv && /tmp/core-venv/bin/pip install --no-cache-dir -r backend/requirements-core.txt`（**不安装** dev 依赖，也不运行测试，因为测试会生成 `__pycache__`） |
+| 构建 | `python3.12 -m venv --without-pip /tmp/core-venv`，再用**单独的**工具 venv 安装：`python3.12 -m venv /tmp/pip-tool && /tmp/pip-tool/bin/pip --python /tmp/core-venv/bin/python install --no-cache-dir -r backend/requirements-core.txt`（pip ≥ 22.3 支持 `--python`）。core venv 中**不含 pip**；**不安装** dev 依赖，也不运行测试，因为测试会生成 `__pycache__` |
 | 测量命令 | `du -s --block-size=1M /tmp/core-venv`（磁盘占用），同时记录 `du -s --apparent-size --block-size=1M`。**以第一个值判定** |
 | 记录 | 架构、Python 版本、pip 版本、commit SHA、`pip freeze` 的哈希 |
 | 判定 | x86_64 和 aarch64 **分别** ≤ 160 MiB |
 
 #120 报告的 149 MB 是在 x86_64 上测得，包含 pip，不含 dev 依赖。CI 中需要按上表命令复测，统一单位后再记录为 A4 的正式值。
+
+**口径变更（Owner 2026-12-16）**：#120 @ `115fac4` 的 CI 按旧口径（含 pip）测得 x86_64 173 MiB、aarch64 163 MiB，超过 160 MiB。Owner 决定 A4 改为**不含 pip** 的 venv（pip 不是运行时依赖，约 16 MiB），**阈值仍为 160 MiB，不再放宽**。含 pip 的值作为参考一并记录，但不用于判定。生产镜像或部署是否同样去掉 pip，属于 #106（步骤 7）的范围，需要单独授权。
 
 ### 9.3 A7 和 A9 的验证方案（不购买服务器，不创建云资源，不修改 #106）
 
