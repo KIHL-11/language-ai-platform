@@ -10,6 +10,7 @@
 # Used by language-ai.service (ExecStartPre), lap-activate (before switching)
 # and lap-healthcheck. Needs root (blkid probes the device).
 set -uo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
 mnt="${LAP_MEDIA_ROOT:-/srv/media}"
 conf="${LAP_MEDIA_ENV_FILE:-/etc/language-ai/media.env}"
 instance="${LAP_INSTANCE_ENV_FILE:-/etc/language-ai/instance.env}"

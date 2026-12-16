@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Combined DB + media recovery point of one environment (DEP-02).
 
 DLM snapshot schedules only start "within one hour of their scheduled time", so

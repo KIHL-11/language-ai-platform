@@ -9,7 +9,7 @@ Type=oneshot
 # Exit 2 (a recovery point problem) marks the run failed in the journal; the
 # CloudWatch alarms on the published metrics are what notify (monitoring.tf).
 # Read-only AWS calls with the instance role; no application secrets.
-ExecStart=/opt/language-ai/current/deploy/host/bin/lap-recovery-point --collect --publish
+ExecStart=/usr/local/sbin/lap-recovery-point --collect --publish
 # Same execution context as language-ai-secrets.service: root with no extra
 # sandbox, because the AWS CLI is a snap (snap-confine is setuid and writes
 # under the caller's home, which NoNewPrivileges/ProtectHome/ProtectSystem

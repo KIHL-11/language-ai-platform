@@ -5,4 +5,4 @@ After=language-ai.service
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/language-ai/app.env
-ExecStart=/opt/language-ai/current/deploy/host/bin/lap-healthcheck --watchdog
+ExecStart=/usr/local/sbin/lap-healthcheck --watchdog

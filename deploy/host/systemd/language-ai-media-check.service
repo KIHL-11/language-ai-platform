@@ -11,7 +11,7 @@ Before=language-ai.service
 # No RemainAfterExit: the unit goes inactive after each run, so every start and
 # every automatic restart of language-ai.service (Requires=) runs the check again.
 Type=oneshot
-ExecStart=/opt/language-ai/current/deploy/host/bin/lap-check-media
+ExecStart=/usr/local/sbin/lap-check-media
 # No mount namespacing (ProtectSystem=, ProtectHome=, PrivateTmp=): the check
 # must see the host's real mount table - under ProtectSystem=strict every mount,
 # /srv/media included, appears read-only and the read-write check fails.

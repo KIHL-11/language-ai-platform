@@ -1,0 +1,45 @@
+#!/bin/bash
+# Runtime-role database preflight with a release's code, never as root (SEC-07 F4, T0).
+#   CLOUD_STORAGE_DATABASE_URL=<runtime DSN> lap-preflight <release-dir>
+# Used by lap-activate (before the switch) and lap-healthcheck --full.
+# The release's interpreter and code run as user lap in a transient systemd
+# service: ProtectSystem=strict, NoNewPrivileges, PrivateTmp, a clean
+# environment (systemd passes none of the caller's), and only the runtime DSN,
+# handed over as a credential file so it never appears on a command line or in
+# the unit's properties. No owner/admin DSN is ever passed.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+umask 077
+rel="$(readlink -f "${1:?usage: lap-preflight <release-dir>}")"
+dsn="${CLOUD_STORAGE_DATABASE_URL:?runtime DSN required}"
+minimum="${CLOUD_STORAGE_MINIMUM_VERSION:-0014}"
+[[ "$minimum" =~ ^[0-9]{4}$ ]] || { echo "lap-preflight: bad CLOUD_STORAGE_MINIMUM_VERSION" >&2; exit 2; }
+case "$rel" in /opt/language-ai/releases/*) ;; *) echo "lap-preflight: $rel is not a release directory" >&2; exit 2 ;; esac
+test_mode() { [ "${LAP_TEST_MODE:-}" = 1 ] && [ -f /etc/language-ai/test-mode ] && [ ! -L /etc/language-ai/test-mode ] && [ "$(stat -c %u /etc/language-ai/test-mode)" = 0 ]; }
+
+cred="$(mktemp -d /run/lap-preflight.XXXXXX)"; trap 'rm -rf "$cred"' EXIT
+printf '%s' "$dsn" > "$cred/dsn"
+# The wrapper reads the credential and execs the release interpreter; it is a
+# fixed string here (T0), not taken from the release.
+wrapper='CLOUD_RUNTIME_DATABASE_URL="$(cat "$CREDENTIALS_DIRECTORY/runtime_dsn")" exec "$0" "$@"'
+if [ -d /run/systemd/system ]; then
+  rc=0
+  systemd-run --quiet --wait --pipe --collect --service-type=exec \
+    --uid=lap --gid=lap \
+    -p ProtectSystem=strict -p ProtectHome=yes -p NoNewPrivileges=yes -p PrivateTmp=yes \
+    -p RestrictSUIDSGID=yes -p CapabilityBoundingSet= -p UMask=0077 \
+    -p "LoadCredential=runtime_dsn:$cred/dsn" \
+    -p "WorkingDirectory=$rel/backend" \
+    -E PYTHONDONTWRITEBYTECODE=1 -E HOME=/var/lib/language-ai \
+    -- /bin/sh -c "$wrapper" "$rel/venv/bin/python" scripts/cloud_db.py preflight --minimum "$minimum" || rc=$?
+  exit "$rc"
+fi
+# No systemd (container validation only): the same identity and environment
+# separation without the sandbox, and only in test mode.
+test_mode || { echo "lap-preflight: systemd is required outside test mode" >&2; exit 2; }
+chown -R lap "$cred"
+cd "$rel/backend"
+rc=0
+runuser -u lap -- env -i PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/language-ai CREDENTIALS_DIRECTORY="$cred" \
+  /bin/sh -c "${wrapper//runtime_dsn/dsn}" "$rel/venv/bin/python" scripts/cloud_db.py preflight --minimum "$minimum" || rc=$?
+exit "$rc"

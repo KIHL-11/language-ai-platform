@@ -1,0 +1,87 @@
+name: Release build (attested)
+# The ONLY workflow whose attestations the formal host trust policy accepts
+# (deploy/host/trust/policy.json, SEC-07 F1): signer workflow
+# KIHL-11/language-ai-platform/.github/workflows/release-build.yml, source ref
+# refs/heads/main or refs/tags/v*, GitHub-hosted runners only.
+# Per architecture it builds the release (deploy/scripts/build-release.sh) and
+# creates a GitHub artifact attestation (SLSA provenance, Sigstore) binding the
+# tarball sha256 to this repository, this workflow, the source ref and the
+# commit. The tarball and the attestation bundle are uploaded as a workflow
+# artifact for offline verification (gh attestation verify --bundle). It does
+# not create a GitHub Release and deploys nothing.
+# deploy-validate.yml calls it for pull requests (workflow_call): those
+# attestations carry refs/pull/<n>/merge, which the formal policy REJECTS; the
+# validation proves that, and uses a clearly labelled harness-only policy that
+# differs only in source_refs for the positive path. Public repository: the
+# attestations (including pull-request ones) are recorded in the public
+# Sigstore transparency log.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_call:
+    inputs:
+      harness_variants:
+        description: Also build the SEC-07 harness variants (pull requests only)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build + attest (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write       # Sigstore signing certificate (OIDC)
+      attestations: write   # store the attestation for the repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v6
+      - name: Python 3.12 venv
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3.12-venv
+      - name: Build the release (reproducible inputs, CPU-only torch)
+        run: |
+          sudo install -d -m 0755 -o "$USER" /opt/language-ai /opt/language-ai/releases
+          bash deploy/scripts/build-release.sh HEAD "$RUNNER_TEMP/dist"
+          echo "RELEASE_DIR=/opt/language-ai/releases/$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: SEC-07 harness variants (pull requests only, never main or tags)
+        if: inputs.harness_variants && github.event_name == 'pull_request'
+        run: bash deploy/scripts/make-harness-variants.sh "$RELEASE_DIR" "$RUNNER_TEMP/dist/harness" "$GITHUB_REF"
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          # the release tarball, plus the harness archives on pull requests
+          subject-path: ${{ runner.temp }}/dist/**/*.tar.gz
+      - name: Keep the attestation bundle with the artifact
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "$RUNNER_TEMP/dist/attestation.jsonl"
+          echo "source ref: $GITHUB_REF  commit: $GITHUB_SHA"
+          ls -lR "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist
+          retention-days: 7
+          if-no-files-found: error

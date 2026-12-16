@@ -7,11 +7,19 @@
 #      (proves https cannot be asserted without the proxy)
 #   5. the media volume is mounted and is the expected one (lap-check-media)
 #   6. (--full) runtime-role database preflight at CLOUD_STORAGE_MINIMUM_VERSION
-# --watchdog: count consecutive failures in $LAP_RUNTIME_DIR and restart the
+# --watchdog: count consecutive failures in /run/language-ai and restart the
 # service after 3 (in addition to systemd's Restart=always for crashes).
+# SEC-07 T0: installed as /usr/local/sbin/lap-healthcheck and run as root by
+# language-ai-healthcheck.service and lap-activate; it never runs release code
+# as root (--full runs the preflight through lap-preflight, as user lap).
 set -uo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+# F8: test hooks only when LAP_TEST_MODE=1 AND the root-owned marker exists.
+test_mode() { [ "${LAP_TEST_MODE:-}" = 1 ] && [ -f /etc/language-ai/test-mode ] && [ ! -L /etc/language-ai/test-mode ] && [ "$(stat -c %u /etc/language-ai/test-mode)" = 0 ]; }
+if ! test_mode; then unset LAP_RESTART_CMD LAP_MEDIA_CHECK LAP_RUNTIME_DIR; fi
 host="${LAP_APP_HOSTNAME:?}"
 port="${LAP_HTTPS_PORT_NUM:-443}"
+# curl -q (first argument): never read a ~/.curlrc (this runs as root).
 curl_tls=(--resolve "$host:$port:127.0.0.1")
 [ -n "${LAP_CA_FILE:-}" ] && curl_tls+=(--cacert "$LAP_CA_FILE")
 # Same form as CLOUD_SESSION_ORIGIN: the port appears only when it is not 443.
@@ -19,26 +27,26 @@ if [ "$port" = 443 ]; then base="https://$host"; else base="https://$host:$port"
 origin="$base"
 problems=()
 
-body=$(curl -fsS --max-time 10 "${curl_tls[@]}" "$base/api/health" 2>/dev/null) || problems+=("health endpoint unreachable through the HTTPS front end")
+body=$(curl -q -fsS --max-time 10 "${curl_tls[@]}" "$base/api/health" 2>/dev/null) || problems+=("health endpoint unreachable through the HTTPS front end")
 [ -n "${body:-}" ] && ! grep -q '"ok":true' <<<"$body" && problems+=("health endpoint not ok")
-mode=$(curl -fsS --max-time 10 "${curl_tls[@]}" "$base/api/deployment" 2>/dev/null) || problems+=("deployment endpoint unreachable")
+mode=$(curl -q -fsS --max-time 10 "${curl_tls[@]}" "$base/api/deployment" 2>/dev/null) || problems+=("deployment endpoint unreachable")
 [ -n "${mode:-}" ] && ! grep -q '"mode":"cloud"' <<<"$mode" && problems+=("deployment mode is not cloud")
-proxied=$(curl -sS --max-time 10 "${curl_tls[@]}" -o /dev/null -w '%{http_code}' -H "Origin: $origin" "$base/api/account/me" 2>/dev/null)
-code=$(curl -sS --max-time 10 "${curl_tls[@]}" -H "Origin: $origin" "$base/api/account/me" 2>/dev/null)
+proxied=$(curl -q -sS --max-time 10 "${curl_tls[@]}" -o /dev/null -w '%{http_code}' -H "Origin: $origin" "$base/api/account/me" 2>/dev/null)
+code=$(curl -q -sS --max-time 10 "${curl_tls[@]}" -H "Origin: $origin" "$base/api/account/me" 2>/dev/null)
 grep -q session_transport_invalid <<<"$code" && problems+=("boundary rejected the proxied https request (proxy headers not trusted?)")
 case "$proxied" in 401|200) ;; *) problems+=("unexpected status $proxied for an unauthenticated session probe") ;; esac
 # uvicorn trusts X-Forwarded-Proto only from 127.0.0.1 (the local Caddy); the
 # app port is never exposed. Without that header the boundary must refuse:
-direct_plain=$(curl -sS --max-time 10 -H "Host: $host" "http://127.0.0.1:8000/api/account/me" 2>/dev/null)
+direct_plain=$(curl -q -sS --max-time 10 -H "Host: $host" "http://127.0.0.1:8000/api/account/me" 2>/dev/null)
 grep -q session_transport_invalid <<<"$direct_plain" || problems+=("direct plain-http request was not refused by the session boundary")
 
-media_check="${LAP_MEDIA_CHECK:-$(dirname "$(readlink -f "$0")")/lap-check-media}"
+media_check="${LAP_MEDIA_CHECK:-/usr/local/sbin/lap-check-media}"
 "$media_check" >/dev/null 2>&1 || problems+=("media volume missing or not the expected volume (lap-check-media)")
 
 if [ "${1:-}" = "--full" ]; then
-  if ! out=$(cd "${LAP_CURRENT:-/opt/language-ai/current}/backend" && \
-      CLOUD_RUNTIME_DATABASE_URL="${CLOUD_STORAGE_DATABASE_URL:?}" \
-      "${LAP_CURRENT:-/opt/language-ai/current}/venv/bin/python" scripts/cloud_db.py preflight --minimum "${CLOUD_STORAGE_MINIMUM_VERSION:-0014}" 2>&1); then
+  if ! out=$(env -i PATH="$PATH" CLOUD_STORAGE_DATABASE_URL="${CLOUD_STORAGE_DATABASE_URL:?}" \
+      CLOUD_STORAGE_MINIMUM_VERSION="${CLOUD_STORAGE_MINIMUM_VERSION:-0014}" ${LAP_TEST_MODE:+LAP_TEST_MODE=$LAP_TEST_MODE} \
+      /usr/local/sbin/lap-preflight "$(readlink -f "${LAP_CURRENT:-/opt/language-ai/current}")" 2>&1); then
     problems+=("runtime preflight failed")
   elif ! grep -q '"ok": true' <<<"$out"; then
     problems+=("runtime preflight not ok")
@@ -57,7 +65,7 @@ if [ "${1:-}" = "--watchdog" ]; then
   if [ "$n" -ge 3 ]; then
     echo "3 consecutive failures: restarting language-ai"
     echo 0 > "$state"
-    if [ -n "${LAP_RESTART_CMD:-}" ]; then $LAP_RESTART_CMD; else systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; fi
+    if [ -n "${LAP_RESTART_CMD:-}" ]; then "$LAP_RESTART_CMD"; else systemctl reset-failed language-ai 2>/dev/null || true; systemctl restart language-ai; fi
   fi
 fi
 exit 1
