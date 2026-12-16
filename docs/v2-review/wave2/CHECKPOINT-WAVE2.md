@@ -83,3 +83,10 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 与 spec 14 C7 的偏差：增加了 `not_configured`，只用于 Azure；已在 PR 中说明。
 - 后续工作：前端读取 capabilities；URL 路由在通用 400 中仍会返回 `str(ex)`。
 - 状态：独立复审进行中，绑定 `fff61d8`。
+
+### #122 独立复审结果
+
+- 结论 **APPROVE-WITH-NITS**，绑定 `fff61d8a34e3d50984cc3dfed91021cba8b925d0`（tree `6e0f48b`）。BLOCKER 0、MAJOR 0。MINOR 2 个，均为本 PR 之前就存在的问题：Azure 取消时 `error_details` 会在 200 中回显；URL 路由在 400 中返回 `str(ex)`。两者都只在 personal 模式下可达。另有 NIT 4 个。报告见 `reviews/REVIEW-122-fff61d8.md`。
+- 复审员自己的变异测试：24 个中杀死 23 个。存活的 M16 近似等价（只是把 503 换成 429），属于 #120 的测试范围。
+- 复审员本地复现：全量 1270/0/9/0；core 1254/0/9/0/16；去掉 ffmpeg 后 core 结果相同；两个 audit 均通过。
+- #122 保持 Draft。合并需要 Codex 复审和 Owner 授权。
