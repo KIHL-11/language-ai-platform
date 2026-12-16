@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from services.media.extractor import extract_media
-from services.runtime.optional import OptionalDependencyMissing, available
+from services.runtime.optional import OptionalDependencyMissing, available, require
 from services.tts import edge as edge_tts_provider
 from services.schemas.lesson import SourceLanguage
 from services.auth.identity import (
@@ -488,13 +488,16 @@ _whisper = None
 _whisper_init_lock = threading.Lock()
 
 
+LOCAL_WHISPER_CAPABILITY = "transcription.local_whisper"
+
+
 def _transcribe_text(wav_path: str) -> str:
     """对一小段录音做本地转写，返回整段文字（用于跟读"基础"引擎的文字匹配）。"""
     global _whisper
     if _whisper is None:
         with _whisper_init_lock:
             if _whisper is None:
-                from faster_whisper import WhisperModel
+                WhisperModel = require("faster_whisper", LOCAL_WHISPER_CAPABILITY).WhisperModel
                 _whisper = WhisperModel(
                     WHISPER_MODEL,
                     device="cpu",
@@ -531,7 +534,7 @@ async def api_transcribe(
                 422, "audio_too_long", f"Audio longer than {max_seconds} seconds is not accepted.")
         text = await run_in_threadpool(_transcribe_text, wav)
         return {"ok": True, "text": text}
-    except HTTPException:
+    except (HTTPException, OptionalDependencyMissing):  # CORE-only install: stable 503
         raise
     except (subprocess.CalledProcessError, wave.Error, EOFError) as ex:
         log.warning("transcribe: transcode failed: %r", getattr(ex, "stderr", ex))

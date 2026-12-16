@@ -274,3 +274,32 @@ def test_extract_doc_missing_parser_uses_the_same_503_contract(monkeypatch, name
     )
     assert response.status_code == 503
     assert response.json() == {"detail": OptionalDependencyMissing(capability, module).detail()}
+
+
+def test_transcribe_without_faster_whisper_returns_dependency_missing(monkeypatch):
+    # Review #120 MINOR-3: /api/transcribe used to answer 500 asr_failed in a CORE install.
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(1)
+        handle.setframerate(8000)
+        handle.writeframes(b"\x80" * 4000)
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    monkeypatch.setattr(app_module, "_whisper", None)
+    slot_before = app_module.ASR_SLOT.try_acquire()
+    assert slot_before
+    app_module.ASR_SLOT.release()
+
+    response = TestClient(app_module.app).post(
+        "/api/transcribe", files={"audio": ("a.wav", buffer.getvalue(), "audio/wav")}
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": OptionalDependencyMissing("transcription.local_whisper", "faster_whisper").detail()
+    }
+    assert app_module.ASR_SLOT.try_acquire()  # the ASR slot was released
+    app_module.ASR_SLOT.release()
