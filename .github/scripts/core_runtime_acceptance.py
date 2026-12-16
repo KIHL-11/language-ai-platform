@@ -34,6 +34,7 @@ import statistics
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 UNIT = "lap-core"
@@ -61,6 +62,88 @@ def largest_entries(venv: str, count: int = 12) -> dict[str, int]:
         for entry in os.listdir(root):
             sizes[entry] = du_mib(os.path.join(root, entry), False)
     return dict(sorted(sizes.items(), key=lambda item: -item[1])[:count])
+
+
+_DIST_FILES = r"""
+import importlib.metadata as md, json, sys, sysconfig
+purelib = sysconfig.get_paths()["purelib"]
+out = {}
+for dist in md.distributions():
+    tops = sorted({str(f).split("/")[0] for f in (dist.files or []) if not str(f).startswith("..")})
+    out[f"{dist.metadata['Name']}=={dist.version}"] = tops
+print(json.dumps({"site_packages": purelib, "dists": out}))
+"""
+
+
+def du_bytes(path: str, apparent: bool) -> int:
+    command = ["du", "-s", "--block-size=1"] + (["--apparent-size"] if apparent else []) + [path]
+    return int(run(command).split()[0])
+
+
+def per_distribution(venv: str) -> dict:
+    """Disk / apparent size of every installed distribution (top-level entries incl. .libs and .dist-info)."""
+    info = json.loads(run([f"{venv}/bin/python", "-I", "-c", _DIST_FILES]))
+    site, rows, seen = info["site_packages"], [], set()
+    for dist, tops in sorted(info["dists"].items()):
+        paths = [os.path.join(site, top) for top in tops if os.path.exists(os.path.join(site, top))]
+        shared = [path for path in paths if path in seen]
+        seen.update(paths)
+        own = [path for path in paths if path not in shared]
+        disk = sum(du_bytes(path, False) for path in own)
+        apparent = sum(du_bytes(path, True) for path in own)
+        pyc = [os.path.join(root, name) for path in own if os.path.isdir(path)
+               for root, _dirs, names in os.walk(path) for name in names if name.endswith(".pyc")]
+        rows.append({"dist": dist, "entries": tops, "disk_MiB": round(disk / 2**20, 2),
+                     "apparent_MiB": round(apparent / 2**20, 2),
+                     "pyc_files": len(pyc), "pyc_apparent_MiB": round(sum(os.path.getsize(p) for p in pyc) / 2**20, 2)})
+    rows.sort(key=lambda row: -row["disk_MiB"])
+    site_disk, site_apparent = du_bytes(site, False), du_bytes(site, True)
+    venv_disk, venv_apparent = du_bytes(venv, False), du_bytes(venv, True)
+    return {
+        "distributions": rows,
+        "totals_MiB": {
+            "distributions_disk": round(sum(r["disk_MiB"] for r in rows), 2),
+            "distributions_apparent": round(sum(r["apparent_MiB"] for r in rows), 2),
+            "site_packages_disk": round(site_disk / 2**20, 2),
+            "site_packages_apparent": round(site_apparent / 2**20, 2),
+            "venv_disk": round(venv_disk / 2**20, 2),
+            "venv_apparent": round(venv_apparent / 2**20, 2),
+            "pyc_apparent": round(sum(r["pyc_apparent_MiB"] for r in rows), 2),
+        },
+        "pyc_files": sum(r["pyc_files"] for r in rows),
+        "filesystem": run(["stat", "-f", "-c", "type=%T block_size=%S fundamental_block_size=%s", venv]),
+    }
+
+
+def check_endpoints() -> dict:
+    """Real learning endpoints from the pip-less CORE venv (mock mode), and the 503 contract."""
+    expectations = [
+        ("GET", "/api/health", None, 200),
+        ("GET", "/api/ipa?word=hello", None, 200),
+        ("POST", "/api/segment", {"text": "thequickbrownfox", "answer": "the quick brown fox"}, 200),
+        ("POST", "/api/lesson/create", {"title": "Core lesson", "sentences": ["Hello world."]}, 200),
+        ("GET", "/api/voices", None, 200),
+        ("POST", "/api/tts", {"text": "hello", "accent": "en-US"}, 503),
+    ]
+    results = []
+    for method, path, body, expected in expectations:
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                status, payload = response.status, response.read()
+        except urllib.error.HTTPError as error:
+            status, payload = error.code, error.read()
+        detail = None
+        if status == 503:
+            detail = json.loads(payload).get("detail")
+        ok = status == expected and (expected != 503 or (detail or {}).get("code") == "dependency_missing")
+        if path == "/api/lesson/create" and ok:
+            ok = json.loads(payload).get("title") == "Core lesson"
+        results.append({"method": method, "path": path, "status": status, "expected": expected,
+                        "detail": detail, "ok": ok})
+    return {"checks": results, "all_ok": all(r["ok"] for r in results)}
 
 
 def rss_mib(pid: int) -> float:
@@ -187,7 +270,8 @@ def main() -> int:
         "A4": {"du_disk_MiB": du_mib(args.venv, False), "du_apparent_MiB": du_mib(args.venv, True),
                "largest_site_packages_entries_MiB": largest_entries(args.venv),
                "reference_only_pip_package_MiB": pip_MiB,
-               "reference_only_with_pip_MiB": du_mib(args.venv, False) + pip_MiB},
+               "reference_only_with_pip_MiB": du_mib(args.venv, False) + pip_MiB,
+               "breakdown": per_distribution(args.venv)},
         "runs": [],
     }
     launcher = (SystemdLauncher(args.venv, args.backend, args.user) if args.launcher == "systemd"
@@ -210,6 +294,10 @@ def main() -> int:
             report["runs"].append({"startup_to_health_s": round(startup, 3),
                                    "idle_rss_MiB": round(idle, 1), "loaded_rss_MiB": round(loaded, 1)})
             launcher.stop()
+        launcher.prepare()
+        launcher.start()
+        wait_healthy(time.monotonic())
+        report["endpoints"] = check_endpoints()
     finally:
         launcher.stop()
 
@@ -222,11 +310,16 @@ def main() -> int:
     report["medians"] = measured
     report["thresholds"] = THRESHOLDS
     report["breaches"] = [key for key, value in measured.items() if value > THRESHOLDS[key]]
+    if not report["endpoints"]["all_ok"]:
+        report["breaches"].append("learning_endpoints")
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2)
     print(json.dumps(report, indent=2))
     for key in report["breaches"]:
-        print(f"::error::{key} = {measured[key]} exceeds {THRESHOLDS[key]}")
+        if key in measured:
+            print(f"::error::{key} = {measured[key]} exceeds {THRESHOLDS[key]}")
+        else:
+            print(f"::error::{key} failed: {json.dumps(report['endpoints'])}")
     return 1 if report["breaches"] else 0
 
 
