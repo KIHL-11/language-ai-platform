@@ -66,3 +66,20 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
   - “Release + deployment”（x86_64 和 aarch64）：仍在运行。
 - worktree `wt-a2w` 中 `deploy/host/bin/lap-verify-release` 有一处未提交的改动，保留在本地，没有提交。
 - A2 没有开始。SEC-07 仍然 OPEN。
+
+## 8. Lane B：Draft PR #122（V2-05 / C7）
+
+- BASE `69f5fd4`，HEAD `fff61d8a34e3d50984cc3dfed91021cba8b925d0`，TREE `6e0f48b2d55488c63ab5bcbe066e5e513cdc7a40`。提交 `a19cad6` 和 `fff61d8` 均签名 verified；分支落后 main 0 个提交，改动 9 个文件，全部在 `backend/`。
+- 修复前在干净的 main 上复现：
+  - sentence-transformers 缺失时返回 500；
+  - Azure SDK 缺失时返回 500；
+  - `/api/assess` 在 500 中泄漏路径和异常文本，在 400 中回显 ffmpeg stderr；
+  - `/api/capabilities` 返回 404；
+  - URL 路由缺少 ffmpeg 时返回 400；
+  - Windows 风格的 ffmpeg 缺失返回 500。
+- 作者报告的变异测试：18 个，在两个 venv 中共 36/36 被杀死。
+- 测试：全量 1270/0/9/0；core 1254/0/9/0/16（PATH 中去掉 ffmpeg 后结果相同）。
+- CI 21/21 success，包括五项 required、五个浏览器项目、core-only，以及 x86_64 和 aarch64 的 acceptance。
+- 与 spec 14 C7 的偏差：增加了 `not_configured`，只用于 Azure；已在 PR 中说明。
+- 后续工作：前端读取 capabilities；URL 路由在通用 400 中仍会返回 `str(ex)`。
+- 状态：独立复审进行中，绑定 `fff61d8`。
