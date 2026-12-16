@@ -7,11 +7,15 @@ tests left out are exactly the ones carrying those markers:
 
 1. none of the LOCAL AI / PROVIDERS packages is importable here (a real core env);
 2. collected(all) == selected + marked, and the two sets are disjoint;
-3. the junit report contains exactly the selected set, with no failure or error
+3. the marked set equals the committed list backend/tests/optional_dependency_markers.txt
+   exactly (a test marked to hide a core failure, or a marker dropped, fails here);
+4. the junit report contains exactly the selected set, with no failure or error
    (skips are checked separately by audit_skips.py, same allowlist as the
    required job).
 
-    python audit_core_selection.py <junit.xml> <tests-dir>
+    python audit_core_selection.py <junit.xml> <tests-dir> [<expected-markers.txt>]
+
+The expected list defaults to <tests-dir>/optional_dependency_markers.txt.
 
 Run from the repository root with PYTHONPATH=backend, like the suite. Prints
 the counts and the marked tests so the full job's count can be reconciled.
@@ -59,11 +63,31 @@ def junit_cases(junit_path: str) -> tuple[set[tuple[str, str]], int]:
     return cases, broken
 
 
+def load_expected(path: str) -> set[str]:
+    with open(path, encoding="utf-8") as handle:
+        return {line.strip() for line in handle if line.strip() and not line.lstrip().startswith("#")}
+
+
+def reconcile(everything: set[str], marked: set[str], selected: set[str], expected: set[str]) -> list[str]:
+    """Return the errors for one collection; empty when the selection is exact."""
+    errors = []
+    if selected & marked:
+        errors.append(f"{len(selected & marked)} tests are both selected and marked.")
+    for nodeid in sorted(everything - (selected | marked)):
+        errors.append(f"Collected but neither selected nor marked: {nodeid}")
+    for nodeid in sorted(marked - expected):
+        errors.append(f"Marked but not in the committed marker list (unreviewed deselection): {nodeid}")
+    for nodeid in sorted(expected - marked):
+        errors.append(f"In the committed marker list but not marked (or no longer collected): {nodeid}")
+    return errors
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
+    if len(argv) not in (2, 3):
         print(__doc__)
         return 2
-    junit_path, tests_dir = argv
+    junit_path, tests_dir = argv[:2]
+    expected_path = argv[2] if len(argv) == 3 else f"{tests_dir.rstrip('/')}/optional_dependency_markers.txt"
     status = 0
     present = [name for name in OPTIONAL_PACKAGES if importlib.util.find_spec(name) is not None]
     if present:
@@ -73,15 +97,16 @@ def main(argv: list[str]) -> int:
     everything = collect(tests_dir, None)
     marked = collect(tests_dir, MARKED)
     selected = collect(tests_dir, SELECTED)
-    print(f"collected={len(everything)} selected={len(selected)} deselected(marked)={len(marked)}")
+    try:
+        expected = load_expected(expected_path)
+    except OSError as exc:
+        print(f"::error::Cannot read the committed marker list ({type(exc).__name__}).")
+        return 1
+    print(f"collected={len(everything)} selected={len(selected)} deselected(marked)={len(marked)} expected_marked={len(expected)}")
     for nodeid in sorted(marked):
         print(f"deselected (marker): {nodeid}")
-    if selected & marked:
-        print(f"::error::{len(selected & marked)} tests are both selected and marked.")
-        status = 1
-    if selected | marked != everything:
-        for nodeid in sorted(everything - (selected | marked)):
-            print(f"::error::Collected but neither selected nor marked: {nodeid}")
+    for error in reconcile(everything, marked, selected, expected):
+        print(f"::error::{error}")
         status = 1
 
     try:
@@ -89,17 +114,17 @@ def main(argv: list[str]) -> int:
     except (OSError, ElementTree.ParseError) as exc:
         print(f"::error::Cannot read the junit report ({type(exc).__name__}).")
         return 1
-    expected = {junit_key(nodeid) for nodeid in selected}
-    if ran != expected:
-        for classname, name in sorted(expected - ran):
+    expected_run = {junit_key(nodeid) for nodeid in selected}
+    if ran != expected_run:
+        for classname, name in sorted(expected_run - ran):
             print(f"::error::Selected but not in the report: {classname}::{name}")
-        for classname, name in sorted(ran - expected):
+        for classname, name in sorted(ran - expected_run):
             print(f"::error::In the report but not selected: {classname}::{name}")
         status = 1
     if broken:
         print(f"::error::{broken} tests failed or errored.")
         status = 1
-    print(f"core run: reported={len(ran)} expected={len(expected)}")
+    print(f"core run: reported={len(ran)} expected={len(expected_run)}")
     return status
 
 

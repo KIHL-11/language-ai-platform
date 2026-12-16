@@ -78,3 +78,55 @@ def test_import_core_succeeds_without_optional_packages():
     assert result["loaded"] == []
     assert result["blocked"] == []  # nothing even tried to import them
     assert result["routes"] == _import_app("plain")["routes"]  # no route lost
+
+
+# ---- Marker drift (review #120 MINOR-4) ----
+
+REPO = BACKEND.parent
+MARKER_LIST = BACKEND / "tests" / "optional_dependency_markers.txt"
+
+
+def _audit_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "audit_core_selection", REPO / ".github" / "scripts" / "audit_core_selection.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _collect(expression):
+    env = {key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"}
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+         "-m", expression, "backend/tests"],
+        cwd=REPO, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert completed.returncode == 0, completed.stdout[-3000:] + completed.stderr[-3000:]
+    return {line.strip() for line in completed.stdout.splitlines() if "::" in line}
+
+
+def test_marked_tests_equal_the_committed_list():
+    # Runs in the required full job too, so a new or dropped marker fails there.
+    audit = _audit_module()
+    assert _collect("local_ai or providers") == audit.load_expected(str(MARKER_LIST))
+
+
+def test_reconcile_rejects_wrongly_marked_and_unmarked_tests():
+    audit = _audit_module()
+    expected = {"tests/test_a.py::needs_yt_dlp"}
+    everything = {"tests/test_a.py::needs_yt_dlp", "tests/test_a.py::core"}
+
+    exact = audit.reconcile(everything, expected, everything - expected, expected)
+    assert exact == []
+
+    # A core test marked `providers` to hide a core failure.
+    hidden = {"tests/test_a.py::needs_yt_dlp", "tests/test_a.py::core"}
+    errors = audit.reconcile(everything, hidden, everything - hidden, expected)
+    assert any("unreviewed deselection" in error and "::core" in error for error in errors)
+
+    # A marker dropped from a test that needs the optional package.
+    errors = audit.reconcile(everything, set(), everything, expected)
+    assert any("not marked" in error and "needs_yt_dlp" in error for error in errors)
