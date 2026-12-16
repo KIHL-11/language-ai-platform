@@ -46,3 +46,13 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - **在 main 上复现**：Speaking overflow 不再复现（#114 已修复）；Dictionary popover 和 scrollend/clamp 的 R1–R4 仍然复现，修复只存在于 #110。
 - **#113**：保持 DO NOT MERGE。T6 审核没有 High 或 Medium 问题；T6-F1 已在 #110 修复，T6-F2（本地运行浏览器矩阵会写入 `backend/storage`）仍未修复，属于低优先级。
 - **需要 Owner 决定**：是否授权把 #110 更新到 main，然后在新 HEAD 上做真机验收。
+
+## 6. #110 已更新到 main（Owner 授权，2026-12-16）
+
+- 新 HEAD `89311653b2ac88212ccfebee60ed27a54b41108b`：签名的 `--no-ff` merge（parents `22421d3`、`69f5fd4`，verified），tree `e6df5ef1c4345f888208a2370ed8472be1e010aa`，与 Lane C 本地测试过的 scratch merge 完全相同。#110 仍为 Draft。
+- CI 24/24 success，没有重跑：
+  - 五项 required；
+  - 五个浏览器项目；
+  - Backend core-only（head 和 merge）；
+  - Popover repro 五个引擎：chromium、firefox、mobile-chromium、mobile-webkit、webkit。
+- **真机验收应以 `8931165` 为准**。#113 上的指南固定在 `22421d3`，HEAD 已经改变，旧 SHA 上的证据不再有效。20 项真机验收仍为 NOT VERIFIED，等 Owner 在真实设备上执行。
