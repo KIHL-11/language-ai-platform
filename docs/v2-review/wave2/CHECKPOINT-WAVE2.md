@@ -56,3 +56,13 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
   - Backend core-only（head 和 merge）；
   - Popover repro 五个引擎：chromium、firefox、mobile-chromium、mobile-webkit、webkit。
 - **真机验收应以 `8931165` 为准**。#113 上的指南固定在 `22421d3`，HEAD 已经改变，旧 SHA 上的证据不再有效。20 项真机验收仍为 NOT VERIFIED，等 Owner 在真实设备上执行。
+
+## 7. Owner 再次停止 Lane A（2026-12-16）
+
+- #106 HEAD 为 `446087ceb7a53ab18a90d70fab20040e480968b7`，提交信息为 “SEC-07 F1-F8: T0 trust anchor, attested releases, structured unpack, full manifest”，签名 verified，已推送。相对 `32a7e20`：24 个文件，+2318/−118。**这些改动尚未经过审核**，Lane A 停止前没有提交最终报告。
+- CI 在停止时的状态：
+  - 五项 required、五个浏览器项目、Backend core-only、Terraform/Checkov、Release build + attest（x86_64 和 aarch64）、“Release trust unit + mutation tests (SEC-07)”：success。
+  - **“Lockfiles are current”：failure**。预计是合并 main 之后 `# via` 注释漂移，属于 A2 的范围，尚未核实。
+  - “Release + deployment”（x86_64 和 aarch64）：仍在运行。
+- worktree `wt-a2w` 中 `deploy/host/bin/lap-verify-release` 有一处未提交的改动，保留在本地，没有提交。
+- A2 没有开始。SEC-07 仍然 OPEN。
