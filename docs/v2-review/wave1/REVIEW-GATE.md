@@ -56,3 +56,24 @@
 | T4 新 HEAD 的独立增量复审和全部 CI | 等待 T1–T3 | 对 `115fac4` 的复审仍在运行，结论只覆盖该 HEAD |
 
 #120 保持 Draft，没有合并授权。
+
+### 检查点 2（2026-12-16）：#120 @ `46f005f`
+
+- 新提交：`de0bbaa`（A4 改为无 pip 的 venv）、`98e6b62`（T2：转写接口先检测 Whisper 再调用 ffmpeg）、`c210a87`（双架构 A1/A3、逐依赖体积、真实接口检查）、`46f005f`（A7-proxy 计时起点改为 `systemd-run` 返回之后）。4 个提交均已签名（API verified）。
+- 分支与 main `af43595` 同步。`limits.py`、`document_worker.py`、`docs/` 与 main 完全相同。`test_resource_limits.py` 只多了 2 个 `@pytest.mark.local_ai`，断言没有改动；标记集合从 12 个增加到 16 个，这 4 个测试仍在 required 全量 job 中运行。
+- CI：21/21 success，没有重跑。包括五项 required、五个浏览器项目、core-only（head 和 merge）、两种架构的 acceptance。
+- 测试（通过/失败/允许跳过/意外跳过/排除）：全量 1215/0/9/0/–；core 1199/0/9/0/16；x86_64 和 aarch64 的 A3 均为 1199/0/9/0/16。
+
+| 项目 | x86_64 | aarch64 | 阈值 | 结果 |
+|---|---|---|---|---|
+| A1 全量依赖解析 | 相同 | 相同 | 相同 | PASS |
+| A4 磁盘占用（判定值） | 158 MiB | 147 MiB | ≤ 160 MiB | PASS |
+| A4 apparent | 149 MiB | 139 MiB | – | 记录 |
+| A4 含 pip（参考） | 174 MiB | 163 MiB | 不判定 | 记录 |
+| A5 | 85.5 MiB | 85.2 MiB | ≤ 160 MiB | PASS |
+| A6 | 268.1 MiB | 268.0 MiB | ≤ 300 MiB | PASS |
+| A7-proxy | 1.282 s | 0.715 s | ≤ 5 s | PASS（仅代理环境） |
+
+- A7：NOT MEASURED。A9：OPEN，等 Owner 对 A7 作出裁定。没有宣称 Oracle 部署已验证。
+- 本地 149 与 CI 173 的差异：本容器的 pip 配置关闭了字节码编译（`install.compile = false`）。按 pip 默认设置复现，本地与 CI 完全一致（173/162；无 pip 时 158/149）。差额约 24 MiB，全部是 `.pyc`。CI 保留默认编译。
+- 对 `46f005f` 的独立增量复审正在进行。
