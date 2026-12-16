@@ -43,11 +43,15 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q python3.12-venv
           uname -m; python3.12 --version
-      - name: A4 - runtime-only CORE venv (no dev deps, no tests run in it)
+      - name: A4 - runtime-only CORE venv without pip (no dev deps, no tests run in it)
+        # Owner decision 2026-12-16 (spec 14 section 9.2): pip lives in a separate
+        # tool venv; the measured and served CORE venv has no pip at all.
         run: |
-          python3.12 -m venv /tmp/core-venv
-          /tmp/core-venv/bin/pip install --no-cache-dir -r backend/requirements-core.txt
-          /tmp/core-venv/bin/pip check
+          python3.12 -m venv --without-pip /tmp/core-venv
+          python3.12 -m venv /tmp/pip-tool
+          /tmp/pip-tool/bin/pip --version
+          /tmp/pip-tool/bin/pip --python /tmp/core-venv/bin/python install --no-cache-dir -r backend/requirements-core.txt
+          /tmp/pip-tool/bin/pip --python /tmp/core-venv/bin/python check
           du -s --block-size=1M /tmp/core-venv
           du -s --apparent-size --block-size=1M /tmp/core-venv
       - name: Must be CORE only
@@ -55,7 +59,7 @@ jobs:
           /tmp/core-venv/bin/python - <<'PY'
           import importlib.util, sys
           bad = [m for m in ("torch", "sentence_transformers", "faster_whisper", "ctranslate2",
-                             "edge_tts", "aiohttp", "yt_dlp", "azure", "pytest")
+                             "edge_tts", "aiohttp", "yt_dlp", "azure", "pytest", "pip")
                  if importlib.util.find_spec(m) is not None]
           print("unexpected packages:", bad)
           sys.exit(1 if bad else 0)
@@ -66,10 +70,10 @@ jobs:
           sudo install -d -m 0755 /srv/lap-core
           sudo cp -a backend /srv/lap-core/backend
           sudo chown -R lapcore:lapcore /srv/lap-core/backend
-      - name: A5 / A6 / A7-proxy under systemd-run (CPUQuota=200%, MemoryMax=12G)
+      - name: A5 / A6 / A7-proxy from the pip-less venv under systemd-run (CPUQuota=200%, MemoryMax=12G)
         run: |
           sudo python3 .github/scripts/core_runtime_acceptance.py \
-            --venv /tmp/core-venv --backend /srv/lap-core/backend --launcher systemd --user lapcore \
+            --venv /tmp/core-venv --pip-tool /tmp/pip-tool --backend /srv/lap-core/backend --launcher systemd --user lapcore \
             --commit "$HEAD_SHA" --out "$RUNNER_TEMP/core-runtime-${{ matrix.arch }}.json"
       - name: Service log on failure
         if: failure()

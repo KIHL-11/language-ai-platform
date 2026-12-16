@@ -4,7 +4,10 @@ Measures a runtime-only CORE venv (built from backend/requirements-core.txt,
 no dev dependencies, no tests run in it) and the backend started from it:
 
 - A4: `du -s --block-size=1M <venv>` (MiB, disk usage; the apparent size is
-  recorded too). Threshold <= 160 MiB.
+  recorded too). Threshold <= 160 MiB. Owner decision 2026-12-16: the CORE
+  venv is built `--without-pip` and filled from a separate tool venv
+  (`<tool>/bin/pip --python <venv>/bin/python install ...`); the size with
+  pip added back is recorded as a reference only, never judged.
 - A5: VmRSS of the uvicorn process 30 s after start. Threshold <= 160 MiB.
 - A6: VmRSS after 50 /api/ipa + 50 /api/segment requests. Threshold <= 300 MiB.
 - A7-proxy: from the start command returning to the first /api/health 200,
@@ -16,7 +19,7 @@ no dev dependencies, no tests run in it) and the backend started from it:
 Each RSS / timing figure is the median of 3 runs. All raw values, the
 environment and the commit go to a JSON file; exit 1 on any threshold breach.
 
-    core_runtime_acceptance.py --venv V --backend DIR --out FILE.json
+    core_runtime_acceptance.py --venv V --pip-tool T --backend DIR --out FILE.json
         [--launcher systemd --user U]   (CI: root, systemd as PID 1)
         [--launcher local]              (local smoke run, no limits, no drop_caches)
 """
@@ -151,6 +154,7 @@ def cpu_model() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--venv", required=True)
+    parser.add_argument("--pip-tool", required=True, help="separate venv whose pip installed --venv")
     parser.add_argument("--backend", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--launcher", choices=["systemd", "local"], default="systemd")
@@ -158,7 +162,14 @@ def main() -> int:
     parser.add_argument("--commit", default=os.environ.get("GITHUB_SHA", "unknown"))
     args = parser.parse_args()
 
-    freeze = run([f"{args.venv}/bin/python", "-m", "pip", "freeze", "--all"])
+    tool_pip = [f"{args.pip_tool}/bin/pip", "--python", f"{args.venv}/bin/python"]
+    if run([f"{args.venv}/bin/python", "-c",
+            "import importlib.util; print(importlib.util.find_spec('pip') is not None)"]) != "False":
+        print("::error::The CORE venv must be built --without-pip.")
+        return 1
+    freeze = run(tool_pip + ["freeze", "--all"])
+    pip_dirs = [path for path in __import__("glob").glob(f"{args.pip_tool}/lib/python*/site-packages/pip")]
+    pip_MiB = sum(du_mib(path, False) for path in pip_dirs)
     report = {
         "commit": args.commit,
         "launcher": args.launcher,
@@ -168,12 +179,15 @@ def main() -> int:
             "cpu_count": os.cpu_count(),
             "kernel": platform.release(),
             "python": run([f"{args.venv}/bin/python", "-c", "import platform; print(platform.python_version())"]),
-            "pip": run([f"{args.venv}/bin/python", "-m", "pip", "--version"]).split()[1],
+            "build_mode": "without-pip",
+            "tool_pip": run([f"{args.pip_tool}/bin/pip", "--version"]).split()[1],
             "pip_freeze_sha256": hashlib.sha256(freeze.encode()).hexdigest(),
             "limits": "CPUQuota=200% MemoryMax=12G non-root" if args.launcher == "systemd" else "none (local smoke)",
         },
         "A4": {"du_disk_MiB": du_mib(args.venv, False), "du_apparent_MiB": du_mib(args.venv, True),
-               "largest_site_packages_entries_MiB": largest_entries(args.venv)},
+               "largest_site_packages_entries_MiB": largest_entries(args.venv),
+               "reference_only_pip_package_MiB": pip_MiB,
+               "reference_only_with_pip_MiB": du_mib(args.venv, False) + pip_MiB},
         "runs": [],
     }
     launcher = (SystemdLauncher(args.venv, args.backend, args.user) if args.launcher == "systemd"
