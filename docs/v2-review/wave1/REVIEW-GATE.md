@@ -77,3 +77,19 @@
 - A7：NOT MEASURED。A9：OPEN，等 Owner 对 A7 作出裁定。没有宣称 Oracle 部署已验证。
 - 本地 149 与 CI 173 的差异：本容器的 pip 配置关闭了字节码编译（`install.compile = false`）。按 pip 默认设置复现，本地与 CI 完全一致（173/162；无 pip 时 158/149）。差额约 24 MiB，全部是 `.pyc`。CI 保留默认编译。
 - 对 `46f005f` 的独立增量复审正在进行。
+
+### 检查点 3（2026-12-16）：对 #120 @ `46f005f` 的独立增量复审
+
+- 结论：**APPROVE-WITH-NITS**，绑定 `46f005fa444f98573bca13411b3da1486fad3610`。BLOCKER 0、MAJOR 0、新增 MINOR 0、NIT 4、NOTE 4。报告见 `reviews/REVIEW-120-delta-46f005f.md`。
+- 复审员在 PATH 指向空目录的条件下验证了真实路径：
+  - CORE venv 没有 ffmpeg 时返回 503 `transcription.local_whisper`；
+  - 完整安装没有 ffmpeg 时返回 503 `media.ffmpeg`；
+  - 旧代码 `115fac4` 在同样条件下返回 500，回归可以复现；
+  - 每次请求后 ASR 名额都已释放，没有残留临时文件；
+  - 超大上传仍然先返回 413。
+  - 撤回修复的变异测试会让新测试失败。
+- #121 完整保留。新增的 4 个 `local_ai` 标记项目仍在 required 全量 job 中运行，覆盖损失可以接受（NIT-2）。
+- MINOR-3（transcribe）已解决。继续携带的问题：MINOR-2（#106 lock 和 paths 过滤，第 7 步，需要单独授权）、MINOR-3b（sentence-transformers 和 Azure，第 6 步），以及 main 上已有的 `/api/assess` 会回显 `str(ex)`。
+- NOTE-4 的文档部分已修正：14 号 §9.2 和 §6 补充了字节码原因和 `46f005f` 的 numpy 实测值。
+- **Task 3 的数字以 `46f005f` 为准**（NOTE-D）：x86_64 的 A5 为 85.5、A6 为 268.1、A7-proxy 为 1.282 s；aarch64 的 A5 为 85.2、A6 为 268.0、A7-proxy 为 0.715 s。Owner 消息中的 85.3 / 267.9 / 1.365 s 和 1.162 s 来自之前的 SHA。
+- 状态：A1、A3–A6 在两种架构上全部 PASS；A7 NOT MEASURED；A9 OPEN，等 Owner 对 A7 作出裁定。#120 保持 Draft，等待 Owner 授权。

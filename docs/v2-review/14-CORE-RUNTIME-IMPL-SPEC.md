@@ -78,7 +78,7 @@
 | A1 | 全量依赖解析不变 | `pip install --dry-run --report` 的包名和版本集合在改动前后相同 | x86_64 和 aarch64 |
 | A2 | 全量测试 | 通过数 ≥ 实施前的基线（实施时重新测量并写明环境；参考 #116：706 passed / 356 skipped，无 PG；有 PG 的 CI 以 `audit_skips` 为准），0 failed，没有新增 skip | required CI |
 | A3 | core 测试 | 0 failed；skip 按 §9.1 判定（零新增、零非授权，9 项允许跳过单列）；取消选择的集合 = marker 集合 | core job，x86_64 和 aarch64 |
-| A4 | core venv 磁盘占用（只含运行时依赖，**不含 pip**，Owner 2026-12-16；测量方法见 §9.2） | **≤ 160 MiB**（Owner 于 2026-12-15 从 120 MB 放宽。依据：#120 实测 149 MB，其中 numpy 和 numpy.libs 占 64 MB；numpy 保留在 CORE，不改为延迟导入） | 两种架构 |
+| A4 | core venv 磁盘占用（只含运行时依赖，**不含 pip**，Owner 2026-12-16；测量方法见 §9.2） | **≤ 160 MiB**（Owner 于 2026-12-15 从 120 MB 放宽。依据：#120 初测 149 MB（含 pip、无字节码，见 §9.2），其中 numpy 和 numpy.libs 占 64 MB；按 §9.2 口径，`46f005f` 实测 numpy 在 x86_64 上为 74.6 MiB、在 aarch64 上为 59.3 MiB；numpy 保留在 CORE，不改为延迟导入） | 两种架构 |
 | A5 | 空载 RSS | core ≤ 160 MiB（10 号 lite 为 114 MB） | uvicorn，单 worker，启动后 30 秒 |
 | A6 | 轻负载 RSS | core 在 100 次轻请求（50 次 IPA、50 次分词）之后 ≤ 300 MiB（10 号为 219 MB） | 同上 |
 | A7 | 冷启动 | core 从 `systemctl start`（或 `systemd-run`）返回到 `/api/health` 第一次返回 200 ≤ 5 秒；每轮前 drop_caches，50 ms 轮询，3 次中位数（§9.3）。受限 CI runner 上的结果记为 A7-proxy，不等于 A7 | Oracle 规格的 2 OCPU VM 或同等规格的 CI runner |
@@ -129,7 +129,7 @@ A3 的判定改为以下三条，都必须满足：
 | 记录 | 架构、Python 版本、pip 版本、commit SHA、`pip freeze` 的哈希 |
 | 判定 | x86_64 和 aarch64 **分别** ≤ 160 MiB |
 
-#120 报告的 149 MB 是在 x86_64 上测得，包含 pip，不含 dev 依赖。CI 中需要按上表命令复测，统一单位后再记录为 A4 的正式值。
+#120 报告的 149 MB 是在 x86_64 上测得，包含 pip，不含 dev 依赖，**也不含字节码**：本容器的 pip 配置设置了 `install.compile = false`。按 pip 默认设置（`PIP_CONFIG_FILE=/dev/null`）复测，结果为 173 MiB（apparent 162），与 CI 一致；差额约 24 MiB，全部是 `.pyc`。正式测量保留 pip 默认的字节码编译。CI 中需要按上表命令复测，统一单位后再记录为 A4 的正式值。
 
 **口径变更（Owner 2026-12-16）**：#120 @ `115fac4` 的 CI 按旧口径（含 pip）测得 x86_64 173 MiB、aarch64 163 MiB，超过 160 MiB。Owner 决定 A4 改为**不含 pip** 的 venv（pip 不是运行时依赖，约 16 MiB），**阈值仍为 160 MiB，不再放宽**。含 pip 的值作为参考一并记录，但不用于判定。生产镜像或部署是否同样去掉 pip，属于 #106（步骤 7）的范围，需要单独授权。
 
