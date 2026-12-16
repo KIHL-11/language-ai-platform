@@ -5,7 +5,10 @@ from threading import Barrier
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from yt_dlp.utils import DownloadError
+try:
+    from yt_dlp.utils import DownloadError
+except ModuleNotFoundError:  # CORE-only install: every test that uses it is marked `providers`
+    DownloadError = None
 
 import app as app_module
 from services.api import media_discovery_api
@@ -405,16 +408,18 @@ def test_unsafe_subtitle_language_is_rejected_before_creating_files():
     assert observed == []
 
 
+@pytest.mark.providers
 @pytest.mark.parametrize(
-    ("error", "expected_status"),
+    ("message", "expected_status"),
     [
-        (DownloadError("HTTP Error 429: Too Many Requests"), "rate_limited"),
-        (DownloadError("subtitle download failed: internal detail"), "failed"),
+        ("HTTP Error 429: Too Many Requests", "rate_limited"),
+        ("subtitle download failed: internal detail", "failed"),
     ],
 )
 def test_download_errors_are_classified_without_leaking_details(
-    error, expected_status
+    message, expected_status
 ):
+    error = DownloadError(message)
     observed = []
     provider = YtDlpSubtitleEnrichmentProvider(
         ydl_factory=ydl_factory(error=error, observed=observed)

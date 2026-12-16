@@ -1,0 +1,56 @@
+  ✘   1 [chromium-desktop] › matrix/responsive-layout.spec.ts:103:1 › F1 Speaking setup fits 320-1440px, including saved target chunks (2.1s)
+  ✘   2 [chromium-desktop] › matrix/responsive-layout.spec.ts:119:1 › F2 Shadowing workspace fits with plain text and long tokens (3.8s)
+  ✘   3 [chromium-desktop] › matrix/responsive-layout.spec.ts:127:1 › F3 Listening workspace fits with plain text and long tokens (4.0s)
+  ✘   4 [chromium-desktop] › matrix/responsive-layout.spec.ts:132:1 › F5 Today language filter fits at 320px (2.1s)
+  ✓   5 [chromium-desktop] › matrix/responsive-layout.spec.ts:141:1 › no horizontal overflow on the other main learning pages (unchanged in T5, kept green) (11.8s)
+  ✘   6 [chromium-desktop] › matrix/responsive-layout.spec.ts:150:1 › F4 dictionary popover stays inside the visual viewport with long tokens (3.2s)
+  ✘   7 [mobile-chromium] › matrix/responsive-layout.spec.ts:103:1 › F1 Speaking setup fits 320-1440px, including saved target chunks (1.3s)
+  ✘   8 [mobile-chromium] › matrix/responsive-layout.spec.ts:119:1 › F2 Shadowing workspace fits with plain text and long tokens (2.0s)
+  ✘   9 [mobile-chromium] › matrix/responsive-layout.spec.ts:127:1 › F3 Listening workspace fits with plain text and long tokens (2.2s)
+  ✓  10 [mobile-chromium] › matrix/responsive-layout.spec.ts:132:1 › F5 Today language filter fits at 320px (1.4s)
+  ✓  11 [mobile-chromium] › matrix/responsive-layout.spec.ts:141:1 › no horizontal overflow on the other main learning pages (unchanged in T5, kept green) (5.4s)
+  ✘  12 [mobile-chromium] › matrix/responsive-layout.spec.ts:150:1 › F4 dictionary popover stays inside the visual viewport with long tokens (1.8s)
+    Error: @320 {"top":657,"bottom":788,"left":12,"right":308,"vvWidth":320,"vvHeight":800,"innerWidth":320,"overflowPx":145}: no document overflow behind the popover
+    Error: @390 {"top":657,"bottom":788,"left":15,"right":375,"vvWidth":390,"vvHeight":800,"innerWidth":390,"overflowPx":75}: no document overflow behind the popover
+    Error: @412 {"top":804,"bottom":935,"left":52.5,"right":412.5,"vvWidth":412,"vvHeight":839,"innerWidth":465,"overflowPx":53}: layout viewport not inflated
+    Error: @412 {"top":804,"bottom":935,"left":52.5,"right":412.5,"vvWidth":412,"vvHeight":839,"innerWidth":465,"overflowPx":53}: no document overflow behind the popover
+    Error: @412 {"top":804,"bottom":935,"left":52.5,"right":412.5,"vvWidth":412,"vvHeight":839,"innerWidth":465,"overflowPx":53}: popover bottom inside visual viewport
+    Error: Listening (workspace, long tokens) @1024: inner horizontal scrollers
+    Error: Listening (workspace, long tokens) @320: document scrollWidth 465 > 320; offenders span. right=465 | span. right=391 | span.text-sm text-[#176b5b] right=444
+    Error: Listening (workspace, long tokens) @320: inner horizontal scrollers
+    Error: Listening (workspace, long tokens) @320: long token right edge inside viewport
+    Error: Listening (workspace, long tokens) @360: document scrollWidth 465 > 360; offenders span. right=465 | span. right=391 | span.text-sm text-[#176b5b] right=444
+    Error: Listening (workspace, long tokens) @360: inner horizontal scrollers
+    Error: Listening (workspace, long tokens) @360: long token right edge inside viewport
+    Error: Listening (workspace, long tokens) @375: document scrollWidth 465 > 375; offenders span. right=465 | span. right=391 | span.text-sm text-[#176b5b] right=444
+    Error: Listening (workspace, long tokens) @375: inner horizontal scrollers
+    Error: Listening (workspace, long tokens) @375: long token right edge inside viewport
+    Error: Listening (workspace, long tokens) @390: document scrollWidth 465 > 390; offenders span. right=465 | span.text-sm text-[#176b5b] right=444
+    Error: Listening (workspace, long tokens) @390: inner horizontal scrollers
+    Error: Listening (workspace, long tokens) @390: long token right edge inside viewport
+    Error: Listening (workspace, long tokens) @412: document scrollWidth 465 > 412; offenders span. right=465 | span.text-sm text-[#176b5b] right=444
+    Error: Listening (workspace, long tokens) @412: inner horizontal scrollers
+    Error: Listening (workspace, long tokens) @412: long token right edge inside viewport
+    Error: Listening (workspace, long tokens) @414: document scrollWidth 465 > 414; offenders span. right=465 | span.text-sm text-[#176b5b] right=444
+    Error: Listening (workspace, long tokens) @414: inner horizontal scrollers
+    Error: Listening (workspace, long tokens) @414: long token right edge inside viewport
+    Error: Shadowing (workspace, long tokens) @320: document scrollWidth 597 > 320; offenders section.border-y border-[#ccd6d1] bg-white p-5 right=489 | section.border-y border-[#ccd6d1] bg-white p-5 right=489 | li. right=597
+    Error: Shadowing (workspace, long tokens) @360: document scrollWidth 597 > 360; offenders section.border-y border-[#ccd6d1] bg-white p-5 right=489 | section.border-y border-[#ccd6d1] bg-white p-5 right=489 | li. right=597
+    Error: Shadowing (workspace, long tokens) @375: document scrollWidth 597 > 375; offenders section.border-y border-[#ccd6d1] bg-white p-5 right=489 | section.border-y border-[#ccd6d1] bg-white p-5 right=489 | li. right=597
+    Error: Shadowing (workspace, long tokens) @390: document scrollWidth 597 > 390; offenders section.border-y border-[#ccd6d1] bg-white p-5 right=489 | section.border-y border-[#ccd6d1] bg-white p-5 right=489 | li. right=597
+    Error: Shadowing (workspace, long tokens) @412: document scrollWidth 598 > 412; offenders section.border-y border-[#ccd6d1] bg-white p-5 right=489 | section.border-y border-[#ccd6d1] bg-white p-5 right=489 | li. right=597
+    Error: Shadowing (workspace, long tokens) @414: document scrollWidth 597 > 414; offenders section.border-y border-[#ccd6d1] bg-white p-5 right=489 | section.border-y border-[#ccd6d1] bg-white p-5 right=489 | li. right=597
+    Error: Speaking @320: Practice mode select inside viewport
+    Error: Speaking @320: Provider select inside viewport
+    Error: Speaking @320: document scrollWidth 593 > 320; offenders label. right=380 | label. right=380 | label. right=380
+    Error: Speaking @360: Practice mode select inside viewport
+    Error: Speaking @360: Provider select inside viewport
+    Error: Speaking @360: document scrollWidth 593 > 360; offenders label. right=380 | label. right=380 | label. right=380
+    Error: Speaking @375: Provider select inside viewport
+    Error: Speaking @375: document scrollWidth 593 > 375; offenders label. right=380 | label. right=380 | label. right=380
+    Error: Speaking @390: document scrollWidth 593 > 390; offenders label. right=593
+    Error: Speaking @412: document scrollWidth 593 > 412; offenders label. right=593
+    Error: Speaking @414: document scrollWidth 593 > 414; offenders label. right=593
+    Error: Speaking @768: Provider select inside its label
+    Error: Today @320: document scrollWidth 331 > 320; offenders button.h-10 border border-[#aebcb6] px-4 aria-pressed:bg-[#dce9e4] right=331
+    Error: Today @320: filter button inside viewport

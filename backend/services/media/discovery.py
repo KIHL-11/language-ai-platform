@@ -2,10 +2,8 @@ import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
-
-from yt_dlp import YoutubeDL
 
 from services.schemas.media_discovery import (
     MediaAvailability,
@@ -21,6 +19,17 @@ from services.media.subtitle_enrichment import (
 )
 from services.media.transcript_features import extract_transcript_learning_features
 from services.media.transcript_ranking import apply_transcript_ranking
+from services.runtime.optional import OptionalDependencyMissing, require
+
+if TYPE_CHECKING:
+    from yt_dlp import YoutubeDL
+
+MEDIA_DISCOVERY_CAPABILITY = "media.discovery"
+
+
+def _default_ydl_factory(*args, **kwargs) -> "YoutubeDL":
+    # yt-dlp is a PROVIDERS dependency, imported on first search, not at import time.
+    return require("yt_dlp", MEDIA_DISCOVERY_CAPABILITY).YoutubeDL(*args, **kwargs)
 
 
 MAX_PROVIDER_RESULTS = 25
@@ -123,7 +132,7 @@ def _subtitle_tracks(entry: dict) -> list[SubtitleTrackSummary]:
 class YtDlpVideoSearchProvider:
     """YouTube metadata search that never requests media or subtitle downloads."""
 
-    def __init__(self, ydl_factory: Callable[..., YoutubeDL] = YoutubeDL):
+    def __init__(self, ydl_factory: Callable[..., "YoutubeDL"] = _default_ydl_factory):
         self._ydl_factory = ydl_factory
 
     def search(self, query: str, limit: int) -> list[VideoSearchResult]:
@@ -150,6 +159,8 @@ class YtDlpVideoSearchProvider:
                 info = downloader.extract_info(
                     f"ytsearch{bounded_limit}:{normalized_query}", download=False
                 )
+        except OptionalDependencyMissing:
+            raise
         except Exception as exc:
             raise VideoSearchProviderError("YouTube metadata search failed") from exc
 
@@ -276,7 +287,7 @@ class MediaDiscoveryService:
         search_limit = min(MAX_PROVIDER_RESULTS, max(10, request.limit * 3))
         try:
             results = self._provider.search(request.query, search_limit)
-        except VideoSearchProviderError:
+        except (VideoSearchProviderError, OptionalDependencyMissing):
             raise
         except Exception as exc:
             raise VideoSearchProviderError("Video search provider failed") from exc

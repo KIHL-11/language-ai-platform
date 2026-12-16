@@ -6,7 +6,8 @@
     "pretest": "node scripts/preflight.mjs",
     "test": "playwright test",
     "pretest:chromium": "node scripts/preflight.mjs",
-    "test:chromium": "playwright test --project=chromium"
+    "test:chromium": "playwright test --project=chromium",
+    "test:matrix": "playwright test --config playwright.matrix.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.58.2"

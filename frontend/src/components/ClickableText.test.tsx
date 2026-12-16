@@ -47,4 +47,11 @@ describe('ClickableText', () => {
       libraryItemId: 'library-one', sentenceId: 42, learnerId: 'learner-one',
     })
   })
+
+  it('lets unbreakable tokens wrap so a long word cannot widen the page (T7 / F3)', () => {
+    const { container } = render(<ClickableText text="Donaudampfschifffahrtsgesellschaftskapitän fährt." sentence="x" language="de" onLookup={vi.fn()} className="font-medium" />)
+    // overflow-wrap: anywhere also lowers the min-content width, which is what grid and flex
+    // items size from; break-word would still let the word set the column width.
+    expect(container.firstElementChild).toHaveClass('wrap-anywhere', 'font-medium')
+  })
 })

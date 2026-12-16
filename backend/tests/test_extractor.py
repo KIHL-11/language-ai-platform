@@ -2,7 +2,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from yt_dlp.utils import DownloadError
+
+try:
+    from yt_dlp.utils import DownloadError
+except ModuleNotFoundError:  # CORE-only install: every test that uses it is marked `providers`
+    DownloadError = None
 
 from services.media import extractor as extractor_module
 from services.media.extractor import (
@@ -153,6 +157,7 @@ def test_separate_vocals_cleans_partial_output_after_failure(monkeypatch, tmp_pa
     assert list(tmp_path.rglob("partial.tmp")) == []
 
 
+@pytest.mark.providers
 def test_extract_media_cleans_downloaded_subtitles(monkeypatch, tmp_path):
     SubtitleDownloader.calls = []
     monkeypatch.setattr(extractor_module, "MEDIA", tmp_path)
@@ -184,6 +189,7 @@ def test_extract_media_cleans_downloaded_subtitles(monkeypatch, tmp_path):
     assert "writeautomaticsub" not in media_options
 
 
+@pytest.mark.providers
 def test_ambiguous_caption_revision_uses_existing_local_whisper_fallback(
     monkeypatch, tmp_path
 ):
@@ -217,6 +223,7 @@ def test_ambiguous_caption_revision_uses_existing_local_whisper_fallback(
     assert len([call for call in SubtitleDownloader.calls if not call[0].get("skip_download")]) == 1
 
 
+@pytest.mark.providers
 def test_extract_media_cleans_downloaded_subtitles_after_parse_failure(
     monkeypatch, tmp_path
 ):
@@ -235,6 +242,7 @@ def test_extract_media_cleans_downloaded_subtitles_after_parse_failure(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.providers
 def test_subtitle_download_error_continues_to_media_and_whisper(
     monkeypatch, tmp_path
 ):
@@ -285,6 +293,7 @@ def test_subtitle_download_error_continues_to_media_and_whisper(
         assert "cookiesfrombrowser" not in options
 
 
+@pytest.mark.providers
 def test_genuine_media_failure_surfaces_and_cleans_all_job_files(
     monkeypatch, tmp_path
 ):
@@ -308,6 +317,7 @@ def test_genuine_media_failure_surfaces_and_cleans_all_job_files(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.providers
 def test_whisper_failure_removes_downloaded_media_and_partial_subtitles(
     monkeypatch, tmp_path
 ):
