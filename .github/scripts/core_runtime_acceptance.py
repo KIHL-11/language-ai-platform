@@ -49,6 +49,17 @@ def du_mib(path: str, apparent: bool) -> int:
     return int(run(command).split()[0])
 
 
+def largest_entries(venv: str, count: int = 12) -> dict[str, int]:
+    """Disk usage of the biggest site-packages entries, to explain the A4 figure."""
+    import glob
+
+    sizes = {}
+    for root in glob.glob(f"{venv}/lib/python*/site-packages"):
+        for entry in os.listdir(root):
+            sizes[entry] = du_mib(os.path.join(root, entry), False)
+    return dict(sorted(sizes.items(), key=lambda item: -item[1])[:count])
+
+
 def rss_mib(pid: int) -> float:
     with open(f"/proc/{pid}/status", encoding="ascii") as handle:
         for line in handle:
@@ -161,7 +172,8 @@ def main() -> int:
             "pip_freeze_sha256": hashlib.sha256(freeze.encode()).hexdigest(),
             "limits": "CPUQuota=200% MemoryMax=12G non-root" if args.launcher == "systemd" else "none (local smoke)",
         },
-        "A4": {"du_disk_MiB": du_mib(args.venv, False), "du_apparent_MiB": du_mib(args.venv, True)},
+        "A4": {"du_disk_MiB": du_mib(args.venv, False), "du_apparent_MiB": du_mib(args.venv, True),
+               "largest_site_packages_entries_MiB": largest_entries(args.venv)},
         "runs": [],
     }
     launcher = (SystemdLauncher(args.venv, args.backend, args.user) if args.launcher == "systemd"
