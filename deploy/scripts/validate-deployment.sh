@@ -114,10 +114,13 @@ no_escapes() { ! compgen -G '/var/tmp/lap-evil-*' >/dev/null && ! compgen -G '/o
 rejected() {
   local before out; before="$(releases_now)"
   out="$("$V" install "$1" --bundle "$2" 2>&1)" && { echo "UNEXPECTED ACCEPT $1" >> "$sec07log"; return 1; }
-  printf '%s: %s\n' "$(basename "$1")" "$out" >> "$sec07log"
+  printf '%s: %s\n' "$(basename "$1")" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /'
   grep -Eq "$3" <<<"$out" && [ "$(releases_now)" = "$before" ] && no_sentinels && no_escapes
 }
-install_ok() { [ "$("$V" install "$1" --bundle "$bundle" 2>>"$sec07log")" = "/opt/language-ai/releases/$2" ] && "$V" check "/opt/language-ai/releases/$2" >/dev/null; }
+install_ok() {
+  local out; out="$("$V" install "$1" --bundle "$bundle" 2>&1)"
+  printf '%s: %s\n' "$(basename "$1")" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /'
+  [ "$(tail -1 <<<"$out")" = "/opt/language-ai/releases/$2" ] && "$V" check "/opt/language-ai/releases/$2" >/dev/null; }
 
 # T0 bootstrap (deploy/README.md "Trust anchor", section 6.4). The workflow
 # already ran the workstation step (gh attestation verify on the runner); here
@@ -129,7 +132,8 @@ install -d -m 0755 -o root -g root /etc/language-ai/trust
 install -o root -g root -m 0644 "$work/t0/policy.json" /etc/language-ai/trust/policy.json
 check "the bootstrap refuses a harness variant (harness-only policy, variant id); nothing extracted" \
   bash -c "! python3 -I '$here/t0-bootstrap.py' extract '$(variant_tgz tools)' '$work/t0-harness' && [ ! -e '$work/t0-harness' ]"
-[ -n "${VALIDATE_TRUSTED_ROOT:-}" ] && install -o root -g root -m 0644 "$VALIDATE_TRUSTED_ROOT" /etc/language-ai/trust/trusted_root.jsonl
+# The optional offline trusted root is installed only for the offline check below,
+# so every other check exercises the default (online TUF) path.
 install -d -m 0700 -o root -g root /var/lib/lap-trust
 "$V" hash-t0 > /var/lib/lap-trust/t0.sha256
 t0_ok() { for t in "${t0_tools[@]}"; do [ "$(stat -c '%U:%G %a' "$sbin/$t")" = "root:root 755" ] || return 1; done; [ "$(stat -c '%U:%G %a' /etc/language-ai/trust/policy.json)" = "root:root 644" ]; }
@@ -194,7 +198,14 @@ for kind_re in "dotdot:'\.\.' component" "abs:absolute member" "hardlink:hard li
   kind="${kind_re%%:*}"
   check "signed archive with an unsafe member refused before writing anything ($kind)" rejected "$hdir/evil-$kind-$arch.tar.gz" "$bundle" "${kind_re#*:}"
 done
-check "offline verification with the installed trusted root (no network namespace)" bash -c "[ -s /etc/language-ai/trust/trusted_root.jsonl ] && [ \"\$(unshare -n '$V' attest-check '$tarball' --bundle '$bundle')\" = '$sha' ]"
+offline_ok() {
+  [ -s "${VALIDATE_TRUSTED_ROOT:-}" ] || { echo "  sec07| no VALIDATE_TRUSTED_ROOT"; return 1; }
+  install -o root -g root -m 0644 "$VALIDATE_TRUSTED_ROOT" /etc/language-ai/trust/trusted_root.jsonl
+  local out rc=0; out="$(unshare -n "$V" attest-check "$tarball" --bundle "$bundle" 2>&1)" || rc=$?
+  printf 'offline: rc=%s %s\n' "$rc" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /'
+  rm -f /etc/language-ai/trust/trusted_root.jsonl
+  [ "$rc" = 0 ] && [ "$(tail -1 <<<"$out")" = "$sha" ]; }
+check "offline verification with the installed trusted root (no network namespace)" offline_ok
 check "signed release verified and installed by the T0 verifier (harness policy)" install_ok "$tarball" "$sha"
 check "an existing release is never overwritten (immutable releases)" rejected "$tarball" "$bundle" "already exists"
 check "installed release is root:root and not writable by group/other" bash -c "[ -z \"\$(find '$rel' \\( ! -user root -o ! -group root -o \\( -perm /022 ! -type l \\) -o -perm /6000 \\) -print -quit)\" ]"
