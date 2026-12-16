@@ -42,3 +42,17 @@
 - 合并后 main 为 `af43595`，check-runs 15/15 success，包括五个浏览器项目。
 - #119 已被 #121 取代，保持 Draft，没有合并；是否关闭由 Owner 决定。
 - 下一步是 #120：合并 main af43595，然后修复 4 个 MINOR，接入 `DocumentDependencyMissing`，加入 A7/A9 workflow，最后独立复审并运行完整 CI。
+
+## Final Remediation Gate — #120 检查点（2026-12-16）
+
+| 子任务 | 状态 | 证据 |
+|---|---|---|
+| Owner 决定：A4 改为无 pip 的 CORE venv，阈值仍为 160 MiB | 规格已更新 | #117 `aaf7e44`（§9.2） |
+| 规格 §6 与 §9 统一（允许跳过、MiB、A7 计时、A9 关闭条件） | 完成 | #117 `30e96ef`（§6 表、§9.4） |
+| #120 workflow 改为无 pip 的 venv | 已推送，CI 进行中 | #120 `de0bbaa` |
+| T2 `/api/transcribe` 在 ffmpeg 之前检测 Whisper；无 ffmpeg 时返回 503 | 实现中（Lane C） | 115fac4 只是 mock 了 `_to_wav16k`，不算修复 |
+| T1 A4 149 与 173 的差异和逐依赖体积表 | 实现中 | — |
+| T3 aarch64 上的 A1 和 A3、无 pip 环境的学习接口验证 | 实现中 | A7 保持 NOT MEASURED，只记录 A7-proxy |
+| T4 新 HEAD 的独立增量复审和全部 CI | 等待 T1–T3 | 对 `115fac4` 的复审仍在运行，结论只覆盖该 HEAD |
+
+#120 保持 Draft，没有合并授权。
