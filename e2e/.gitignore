@@ -4,3 +4,4 @@ test-results/
 *.storage-state.json
 .env
 test-results-*/
+playwright-report-*/

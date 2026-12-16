@@ -256,6 +256,7 @@ def test_audio_replacement_invalidates_reference_cache(tmp_path):
     assert value.audio_path(item.id)[0].read_bytes() == b"second"
 
 
+@pytest.mark.local_ai
 def test_language_models_are_lazily_initialized_once_and_failures_can_retry(monkeypatch):
     class FakeModel:
         calls = 0
@@ -288,6 +289,7 @@ def test_language_models_are_lazily_initialized_once_and_failures_can_retry(monk
     assert FlakyModel.calls == 2
 
 
+@pytest.mark.local_ai
 @pytest.mark.parametrize("language,model_name", [("en", "small.en"), ("de", "small")])
 def test_shadowing_asr_uses_accuracy_config_without_target_text_bias(
     language, model_name, monkeypatch
