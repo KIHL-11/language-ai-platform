@@ -140,3 +140,14 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 测试：78 OK（3.11/3.12/3.13）；mutation-sec07 84/84；复审员 run.py 46/48、run2.py 20/20、run3.py 9/10（P4 因锚点改变不适用，改锚后被杀）。
 - 未验证：正式 main/`v*` 路径；真实断电崩溃。
 - Lane A2 已在同一分支启动（基于 a605cbf）。完成后对 `38c440c..A2 HEAD` 做一次增量复审。
+
+## Lane A2 (V2-R1 Step 7) @c9e824a（2026-12-17）— 待增量复审
+
+- 提交 `27f9717`、`c9e824ab7381841d3605fc3662e2b378b523e557`（TREE `e38dea4fd7e0304f4a8f1e377dd2de4d722c25ad`，基于 a605cbf），均 verified（协调者复核）。CI 30/30 success，含 Lockfiles are current。
+- FULL lockfile 仅注释变化（协调者核对 x86_64：非注释改动 0 行）；默认 FULL 运行时内容不变（仅新增 profile 元数据与 CORE lock 副本）。
+- 新增 CORE 配置：`LAP_PROFILE=core`，双架构 CORE lock 为 FULL lock 子集（30/85 包，627 哈希一致），同一签名者证明。
+- 生产 CORE venv 构建方式（待 Owner 与独立复审）：无 pip venv + 外部工具 venv 中 `pip --require-hashes --no-deps --no-compile`，`compileall checked-hash` 保留字节码，解释器为符号链接；实测 158/147 MiB（磁盘），含 pip 为 173/163。不等同于 A4 测量的自动结论。
+- paths 过滤：deploy-validate 覆盖 `backend/requirements*.txt` 与审计脚本；core-runtime-acceptance.yml 仍有缺口（未改）。
+- 测试：CORE 套件 1199/0/9/16（双架构），FULL 1215/9；validate-core-release 14/14；validate-deployment（FULL）150/150。
+- 风险：eng-to-ipa 为 sdist，构建后端未哈希锁定；uv 0.13.17 冷缓存构建 FULL 可能失败（未验证）。CORE 未在 systemd/Caddy/PG 下运行。
+- 增量复审（38c440c..c9e824a，含第三轮 SEC-07 与 A2）进行中。
