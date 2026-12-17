@@ -867,7 +867,7 @@ class PolicyChange(unittest.TestCase):
         done = self.commit()
         self.assertEqual([os.path.basename(p) for p in done["moved"]], [COMMIT + ".json.next"])
         self.chk(self.new)
-        self.assertEqual(self.commit(), {"moved": [], "removed": [], "orphaned": []})  # idempotent
+        self.assertEqual(self.commit(), {"moved": [], "removed": [], "orphaned": [], "quarantined": []})  # idempotent
         self.chk(self.new)
         self.assertIn("RESTAMP_COMMITTED", open(os.path.join(self.state, "audit.log")).read())
 
@@ -943,33 +943,40 @@ class PolicyChange(unittest.TestCase):
             self.assertTrue(os.path.exists(self.staged(COMMIT)), msg=bad)
             self.assertEqual(self.record(), before, msg=bad)
 
-    def test_commit_removes_a_staged_record_whose_release_is_gone(self):
-        # N-a2 (reviewer mutant A8): the release was deleted between the crash
-        # and the recovery. Its staged record is never moved in; it is removed
-        # with an audit event that names it and its sha256, and the valid
-        # record of the remaining release is still committed.
+    def test_commit_quarantines_a_staged_record_whose_release_is_gone(self):
+        # N-a2/N-a5 (reviewer mutants A8, B3): the release was deleted between
+        # the crash and the recovery. Its staged record is never moved in and
+        # never deleted: it is quarantined (0600, same bytes) and audited with
+        # that path and its sha256; the valid record is still committed.
         import hashlib
         import shutil
         other = self.second_release()
         V.write_restamped(self.restamp([self.root, other]), self.state)
         orphan = self.staged("b" * 40)
-        digest = hashlib.sha256(open(orphan, "rb").read()).hexdigest()
+        raw = open(orphan, "rb").read()
         shutil.rmtree(other)
         done = self.commit()
         self.assertEqual([os.path.basename(p) for p in done["moved"]], [COMMIT + ".json.next"])
         self.assertEqual([os.path.basename(p) for p in done["orphaned"]], ["b" * 40 + ".json.next"])
         self.assertFalse(os.path.lexists(orphan))
-        self.assertFalse(os.path.exists(V.record_path(self.state, "b" * 40) + ".next"))
+        [q] = done["quarantined"]
+        self.assertEqual(os.path.dirname(q), os.path.join(self.state, "quarantine"))
+        self.assertTrue(os.path.basename(q).startswith("b" * 40 + ".json.next."))
+        self.assertEqual(open(q, "rb").read(), raw)  # recoverable: exactly the staged bytes
+        self.assertEqual(stat.S_IMODE(os.stat(q).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(q)).st_mode), 0o700)
         self.assertEqual(json.loads(open(V.record_path(self.state, "b" * 40)).read())["policy_sha256"],
                          V.sha256_file(self.old))  # the orphan's old record is not replaced by the staged one
         self.chk(self.new)
         events = self.audit_events()
         orphaned = [e for e in events if e["event"] == "RESTAMP_ORPHANED"]
-        self.assertEqual([(e["staged"], e["sha256"]) for e in orphaned], [("b" * 40 + ".json.next", digest)])
+        self.assertEqual([(e["staged"], e["quarantined"], e["sha256"]) for e in orphaned],
+                         [("b" * 40 + ".json.next", q, hashlib.sha256(raw).hexdigest())])
         committed = [e for e in events if e["event"] == "RESTAMP_COMMITTED"]
         self.assertEqual(committed[-1]["orphaned"], ["b" * 40 + ".json.next"])
+        self.assertEqual(committed[-1]["quarantined"], [q])
         self.assertEqual(committed[-1]["moved"], [COMMIT + ".json.next"])
-        self.assertEqual(self.commit(), {"moved": [], "removed": [], "orphaned": []})
+        self.assertEqual(self.commit(), {"moved": [], "removed": [], "orphaned": [], "quarantined": []})
         # a missing releases directory as a whole is never read as "every release is gone"
         with open(self.staged(COMMIT), "w") as f:  # staged, bound to the installed policy
             f.write(self.record())
@@ -977,6 +984,126 @@ class PolicyChange(unittest.TestCase):
             V.commit_restamp(state_dir=self.state, releases=os.path.join(self.d.name, "no-such-dir"),
                              policy_path=self.new, test=False, check_owner=False)
         self.assertTrue(os.path.exists(self.staged(COMMIT)))
+
+    def assert_nothing_changed(self, before_listing, before_record):
+        self.assertEqual(sorted(os.listdir(os.path.join(self.state, "verified"))), before_listing)
+        self.assertEqual(self.record(), before_record)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "quarantine")))
+        self.assertNotIn("RESTAMP_COMMITTED", [e["event"] for e in self.audit_events()])
+        self.assertNotIn("RESTAMP_ORPHANED", [e["event"] for e in self.audit_events()])
+
+    def test_commit_refuses_when_every_staged_record_would_be_orphaned(self):
+        # N-a5: an empty (or wrong) releases root, or one holding none of the
+        # staged releases, changes nothing and fails (never exit 0)
+        other = self.second_release()
+        V.write_restamped(self.restamp([self.root, other]), self.state)
+        listing, before = sorted(os.listdir(os.path.join(self.state, "verified"))), self.record()
+        empty = os.path.join(self.d.name, "empty", "releases")
+        os.makedirs(empty)
+        for releases in (empty,):
+            with self.assertRaisesRegex(V.Refused, "every staged record names a release that is not in"):
+                V.commit_restamp(state_dir=self.state, releases=releases, policy_path=self.new,
+                                 test=False, check_owner=False)
+        unrelated = os.path.join(self.d.name, "other", "releases")
+        make_release(unrelated, rid="c" * 40, commit="c" * 40)
+        with self.assertRaisesRegex(V.Refused, "every staged record names a release"):
+            V.commit_restamp(state_dir=self.state, releases=unrelated, policy_path=self.new,
+                             test=False, check_owner=False)
+        self.assert_nothing_changed(listing, before)
+
+    def test_commit_refuses_a_dangling_current_or_previous(self):
+        # N-a5: current/previous are never orphaned; a missing or dangling
+        # target fails closed before anything changes
+        import shutil
+        other = self.second_release()
+        V.write_restamped(self.restamp([self.root, other]), self.state)
+        listing, before = sorted(os.listdir(os.path.join(self.state, "verified"))), self.record()
+        root = os.path.dirname(self.releases)
+        os.symlink(self.root, os.path.join(root, "current"))
+        os.symlink(other, os.path.join(root, "previous"))
+        moved = other + ".gone"
+        os.rename(other, moved)  # previous -> missing release; its staged record would be an orphan
+        with self.assertRaisesRegex(V.Refused, "previous -> .* is missing or dangling; nothing moved"):
+            self.commit()
+        self.assert_nothing_changed(listing, before)
+        os.rename(moved, other)
+        os.unlink(os.path.join(root, "current"))
+        os.symlink(os.path.join(self.releases, "f" * 40), os.path.join(root, "current"))  # dangling
+        with self.assertRaisesRegex(V.Refused, "current -> .* is missing or dangling"):
+            self.commit()
+        self.assert_nothing_changed(listing, before)
+        # with both links valid the commit goes through
+        os.unlink(os.path.join(root, "current"))
+        os.symlink(self.root, os.path.join(root, "current"))
+        done = self.commit()
+        self.assertEqual(len(done["moved"]), 2)
+        shutil.rmtree(os.path.join(self.state, "quarantine"), ignore_errors=True)
+
+    def test_commit_refuses_a_release_dir_that_is_a_dangling_symlink(self):
+        # reviewer mutant B4: a dangling symlink in place of the release
+        # directory is not an orphan (it lexists); the check refuses and names it
+        listing, before = None, self.record()
+        V.write_restamped(self.restamp([self.root]), self.state)
+        listing = sorted(os.listdir(os.path.join(self.state, "verified")))
+        os.rename(self.root, self.root + ".real")
+        os.symlink("/nonexistent-lap-release", self.root)
+        with self.assertRaisesRegex(V.Refused, re.escape(f"verified/{COMMIT}.json.next") + " does not pass"):
+            self.commit()
+        self.assert_nothing_changed(listing, before)
+
+    def test_commit_reads_each_staged_record_once_and_commits_those_bytes(self):
+        # N-a6: one open (O_NOFOLLOW|O_NONBLOCK) per staged record; the checked
+        # bytes are what is written, the path is never re-opened
+        from unittest import mock
+        V.write_restamped(self.restamp([self.root]), self.state)
+        staged = self.staged(COMMIT)
+        raw = open(staged, "rb").read()
+        opens, real_open, real_builtin_open = [], os.open, open
+
+        def os_open(p, flags, *a, **k):
+            if p == staged:
+                opens.append(flags)
+            return real_open(p, flags, *a, **k)
+
+        def builtin_open(p, *a, **k):
+            if p == staged:
+                raise AssertionError("staged record re-opened by path")
+            return real_builtin_open(p, *a, **k)
+        with mock.patch.object(V.os, "open", os_open), mock.patch("builtins.open", builtin_open):
+            self.commit()
+        self.assertEqual(len(opens), 1)
+        self.assertTrue(opens[0] & os.O_NOFOLLOW and opens[0] & os.O_NONBLOCK)
+        self.assertEqual(open(V.record_path(self.state, COMMIT), "rb").read(), raw)
+        self.assertFalse(os.path.lexists(staged))
+
+    def test_commit_refuses_a_fifo_without_hanging(self):
+        # N-a6: a FIFO swapped in for the staged record (even after any lstat)
+        # is refused at once, never opened blocking
+        import signal
+        from unittest import mock
+        before = self.record()
+        V.write_restamped(self.restamp([self.root]), self.state)
+        staged = self.staged(COMMIT)
+        regular = os.lstat(staged)
+        os.unlink(staged)
+        os.mkfifo(staged, 0o644)
+        real_lstat = os.lstat
+
+        def lstat(p, *a, **k):  # the race: a regular file at lstat time, a FIFO at open time
+            return regular if p == staged else real_lstat(p, *a, **k)
+
+        def alarm(*_):
+            raise TimeoutError("commit_restamp blocked on a FIFO")
+        old = signal.signal(signal.SIGALRM, alarm)
+        signal.alarm(5)
+        try:
+            with mock.patch.object(V.os, "lstat", lstat):
+                with self.assertRaisesRegex(V.Refused, re.escape(f"verified/{COMMIT}.json.next") + " is not a regular file"):
+                    self.commit()
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+        self.assertEqual(self.record(), before)
 
     def test_commit_refuses_a_symlinked_staged_record(self):
         # N-a3: the staged record is never opened through a symlink nor moved in as one

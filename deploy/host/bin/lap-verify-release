@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import ctypes
 import datetime
+import errno
 import fnmatch
 import hashlib
 import json
@@ -636,7 +637,8 @@ def record_problem(rec: dict, rid: str, policy_sha256: str) -> str:
 
 def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
                   releases: str = RELEASES_DIR, check_owner: bool = True, full: bool = True,
-                  test: bool | None = None, policy_sha256: str | None = None, record_file: str | None = None) -> dict:
+                  test: bool | None = None, policy_sha256: str | None = None, record_file: str | None = None,
+                  record: dict | None = None) -> dict:
     """full=True: verified record + complete tree walk (F3/F5).
     full=False (gate, record-activation; lap-activate runs the full check on the
     same release first): verified record + RELEASE.json + MANIFEST.v2 digests,
@@ -648,12 +650,19 @@ def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
     rel = release_dir(path, releases)
     rid = os.path.basename(rel)
     rec_file = record_file or record_path(state_dir, rid)  # record_file: a staged .next (commit_restamp)
-    if not os.path.isfile(rec_file):
-        raise Refused(f"{rid} has no verified record (never verified by lap-verify-release install)")
-    if check_owner:
-        trusted_path(rec_file)
-        trusted_path(rel)
-    rec = json.load(open(rec_file, encoding="utf-8"))
+    if record is not None:
+        # N-a6: a staged record already read once through one fd (_read_staged,
+        # which also did the owner/mode check); its path is never re-opened
+        rec = record
+        if check_owner:
+            trusted_path(rel)
+    else:
+        if not os.path.isfile(rec_file):
+            raise Refused(f"{rid} has no verified record (never verified by lap-verify-release install)")
+        if check_owner:
+            trusted_path(rec_file)
+            trusted_path(rel)
+        rec = json.load(open(rec_file, encoding="utf-8"))
     current_sha = sha256_file(POLICY_PATH) if policy_sha256 is None else policy_sha256
     hint = ""
     if record_file is None and os.path.exists(rec_file + ".next"):
@@ -776,46 +785,109 @@ def write_restamped(staged: list, state_dir: str = STATE_DIR) -> list:
     return files
 
 
-def _read_staged(path: str, name: str) -> dict:
-    """A staged record is a regular file written by write_atomic (O_NOFOLLOW);
-    a symlink or any other file type is refused, never followed (N-a3)."""
+def _read_staged(path: str, name: str, check_owner: bool = True) -> tuple:
+    """N-a3/N-a6: a staged record is read exactly ONCE, through one fd:
+    O_NOFOLLOW (a symlink is refused, never followed), O_NONBLOCK (a FIFO or
+    device swapped in cannot hang the open), then fstat on that fd must say
+    regular file (root-owned, not group/other-writable when check_owner).
+    Returns (raw bytes, parsed record); the caller checks the parsed record and
+    writes exactly these bytes, so nothing re-opens the path."""
     try:
-        st = os.lstat(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise Refused(f"staged record verified/{name} is not a regular file (symlink); nothing moved") from None
+        raise Refused(f"staged record verified/{name} is unreadable ({e}); nothing moved") from None
+    try:
+        st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Refused(f"staged record verified/{name} is not a regular file (symlink or other type); nothing moved")
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, encoding="utf-8") as f:
-            rec = json.load(f)
+        if check_owner and (st.st_uid != 0 or st.st_mode & 0o022):
+            raise Refused(f"staged record verified/{name} is not root-owned or is writable by group/other; nothing moved")
+        chunks = []
+        while True:
+            b = os.read(fd, 1 << 16)
+            if not b:
+                break
+            chunks.append(b)
+    except OSError as e:
+        raise Refused(f"staged record verified/{name} is unreadable ({e}); nothing moved") from None
+    finally:
+        os.close(fd)
+    raw = b"".join(chunks)
+    try:
+        rec = json.loads(raw.decode("utf-8"))
         if not isinstance(rec, dict):
             raise ValueError("not a JSON object")
-        return rec
-    except (OSError, ValueError) as e:
+    except ValueError as e:
         raise Refused(f"staged record verified/{name} is unreadable ({e}); nothing moved") from None
+    return raw, rec
+
+
+def _write_new(path: str, data: bytes, mode: int) -> None:
+    """Create path (never overwrite, never follow), write data, fsync."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_bytes_atomic(path: str, data: bytes, mode: int = 0o644) -> None:
+    tmp = f"{path}.tmp-{secrets.token_hex(4)}"
+    _write_new(tmp, data, mode)
+    os.replace(tmp, path)
+
+
+def _active_release_ids(releases: str) -> dict:
+    """{link name: release id} for <root>/current and <root>/previous (the links
+    lap-activate maintains next to the releases directory). A link that exists
+    but whose target is missing or dangling refuses (N-a5): such a host cannot
+    roll back, and a staged record must never be classified as an orphan while
+    it may belong to current or previous."""
+    root = os.path.dirname(os.path.abspath(releases))
+    out = {}
+    for link in ("current", "previous"):
+        p = os.path.join(root, link)
+        if not os.path.lexists(p):
+            continue
+        if not os.path.isdir(p):
+            raise Refused(f"{p} -> {os.readlink(p) if os.path.islink(p) else '?'} is missing or dangling; "
+                          "nothing moved (restore that release, or reverify it, before --finish-restamp)")
+        out[link] = os.path.basename(os.path.realpath(p))
+    return out
 
 
 def commit_restamp(*, state_dir: str = STATE_DIR, releases: str = RELEASES_DIR, policy_path: str = POLICY_PATH,
                    test: bool | None = None, check_owner: bool = True) -> dict:
-    """N-a: move staged <id>.json.next records into place AFTER the policy swap
+    """N-a: put staged <id>.json.next records into place AFTER the policy swap
     (lap-install-host --upgrade-tools, and --finish-restamp after a crash).
-    Idempotent. EVERY staged record is checked before ANY is moved (N-a1): a
-    record bound to the installed policy is moved only if it passes the full
-    check under that policy (as if it were the record); one bound to another
-    policy (an upgrade that stopped before the swap) is never used and is
-    removed, as are write_atomic leftovers (*.tmp-*). A staged record for a
-    release whose directory no longer exists (N-a2: deleted between the crash
-    and the recovery) is never moved in; it is removed and audited
-    (RESTAMP_ORPHANED, with its sha256), so the valid records can still be
-    committed. A staged record that is unreadable, not a regular file (N-a3),
-    or bound to the installed policy but failing the check, and a leftover that
-    is not a removable file (N-a4), refuse the whole commit - naming the file -
-    before anything is moved or removed."""
+    Idempotent. EVERY staged record is read once (N-a6) and checked before ANY
+    change (N-a1): a record bound to the installed policy is committed only if
+    it passes the full check under that policy (as if it were the record), by
+    writing exactly the bytes that were checked; one bound to another policy
+    (an upgrade that stopped before the swap) is never used and is removed, as
+    are write_atomic leftovers (*.tmp-*).
+    N-a2/N-a5: a staged record for a release whose directory no longer exists
+    is never committed and never deleted: it is QUARANTINED
+    (<state>/quarantine/<name>.<UTC time>, 0600) and audited as
+    RESTAMP_ORPHANED with that path and its sha256. Refused instead, changing
+    nothing: a current/previous link that is missing or dangling, an orphan that
+    current or previous names, and a commit in which EVERY staged record would
+    be an orphan (an empty or wrong releases root).
+    A staged record that is unreadable or not a regular file (N-a3), or bound to
+    the installed policy but failing the check, and a leftover that is not a
+    removable file (N-a4), refuse the whole commit - naming the file - before
+    anything changes."""
     test = test_mode() if test is None else test
     verified = os.path.join(state_dir, "verified")
     names = sorted(os.listdir(verified)) if os.path.isdir(verified) else []
     current = load_policy(policy_path, for_signature=False, test=test, check_owner=check_owner)
     current_sha = sha256_file(policy_path)
     moves, stale, orphans, temps = [], [], [], []
-    for n in names:  # phase 1: check everything, change nothing
+    active = None
+    for n in names:  # phase 1: read and check everything, change nothing
         path = os.path.join(verified, n)
         if ".tmp-" in n:
             if stat.S_ISDIR(os.lstat(path).st_mode):
@@ -824,46 +896,70 @@ def commit_restamp(*, state_dir: str = STATE_DIR, releases: str = RELEASES_DIR, 
             continue
         if not n.endswith(".json.next"):
             continue
+        if active is None:
+            active = _active_release_ids(releases)
+            if check_owner:  # the parents of every staged record (what trusted_path(rec_file) checked before N-a6)
+                trusted_path(verified)
         rid = n[:-len(".json.next")]
-        rec = _read_staged(path, n)
+        raw, rec = _read_staged(path, n, check_owner=check_owner)
         if rec.get("policy_sha256") != current_sha:
             stale.append(path)
             continue
         if (rid not in ("", ".", "..") and os.path.isdir(releases)
                 and not os.path.lexists(os.path.join(releases, rid))):
-            orphans.append((path, sha256_file(path)))
+            if rid in active.values():  # unreachable after _active_release_ids; kept as a backstop
+                raise Refused(f"staged record verified/{n} belongs to current/previous, whose release is missing; "
+                              "nothing moved")
+            orphans.append((path, raw))
             continue
         try:
             check_release(os.path.join(releases, rid), policy=current, state_dir=state_dir, releases=releases,
-                          check_owner=check_owner, test=test, policy_sha256=current_sha, record_file=path)
+                          check_owner=check_owner, test=test, policy_sha256=current_sha, record_file=path,
+                          record=rec)
         except Refused as e:
             raise Refused(f"staged record verified/{n} does not pass under the installed policy: {e}; "
                           "nothing moved") from None
-        moves.append(path)
-    for path, digest in orphans:  # audited before it is removed
-        audit(state_dir, "RESTAMP_ORPHANED", staged=os.path.basename(path), sha256=digest,
-              reason="release directory missing; staged record removed, never moved in")
-    for staged in moves:  # phase 2
-        os.replace(staged, staged[:-len(".next")])
+        moves.append((path, raw))
+    if orphans and not moves:
+        raise Refused("every staged record names a release that is not in "
+                      f"{releases} ({', '.join(os.path.basename(p) for p, _ in orphans)}): wrong or empty releases "
+                      "directory? nothing moved")
+    quarantined = []
+    if orphans:  # quarantined (and audited) before anything else changes
+        qdir = os.path.join(state_dir, "quarantine")
+        os.makedirs(qdir, mode=0o700, exist_ok=True)
+        os.chmod(qdir, 0o700)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        for path, raw in orphans:
+            q = os.path.join(qdir, f"{os.path.basename(path)}.{stamp}-{secrets.token_hex(2)}")
+            _write_new(q, raw, 0o600)
+            audit(state_dir, "RESTAMP_ORPHANED", staged=os.path.basename(path), quarantined=q,
+                  sha256=hashlib.sha256(raw).hexdigest(),
+                  reason="release directory missing; staged record quarantined, never moved in")
+            quarantined.append(q)
+    for staged, raw in moves:  # phase 2: exactly the checked bytes
+        _write_bytes_atomic(staged[:-len(".next")], raw)
     removed, errors = [], []
-    for p in stale + [p for p, _ in orphans] + temps:
+    for p in [p for p, _ in moves] + stale + [p for p, _ in orphans] + temps:
         try:
             os.unlink(p)
             removed.append(p)
         except OSError as e:
             errors.append(f"{os.path.basename(p)}: {e}")
+    removed_names = [os.path.basename(p) for p in removed if p not in {m for m, _ in moves}]
     if moves or removed or errors:
         fd = os.open(verified, os.O_RDONLY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
-        audit(state_dir, "RESTAMP_COMMITTED", moved=[os.path.basename(p) for p in moves],
-              removed=[os.path.basename(p) for p in removed],
-              orphaned=[os.path.basename(p) for p, _ in orphans], cleanup_errors=errors)
+        audit(state_dir, "RESTAMP_COMMITTED", moved=[os.path.basename(p) for p, _ in moves],
+              removed=removed_names, orphaned=[os.path.basename(p) for p, _ in orphans],
+              quarantined=quarantined, cleanup_errors=errors)
     if errors:
-        raise Refused(f"re-stamped records moved, but leftovers could not be removed: {'; '.join(errors)}")
-    return {"moved": moves, "removed": removed, "orphaned": [p for p, _ in orphans]}
+        raise Refused(f"re-stamped records committed, but leftovers could not be removed: {'; '.join(errors)}")
+    return {"moved": [p for p, _ in moves], "removed": [p for p in removed if p not in {m for m, _ in moves}],
+            "orphaned": [p for p, _ in orphans], "quarantined": quarantined}
 
 
 def gate(info: dict, *, state_dir: str, allow_downgrade: bool, reason: str) -> None:
@@ -1154,8 +1250,8 @@ def main(argv: list) -> int:
                 print(f"moved {os.path.basename(p)}")
             for p in done["removed"]:
                 print(f"removed {os.path.basename(p)}")
-            for p in done["orphaned"]:
-                print(f"orphaned {os.path.basename(p)} (its release directory is missing; removed, not moved in)")
+            for p, q in zip(done["orphaned"], done["quarantined"]):
+                print(f"orphaned {os.path.basename(p)} (its release directory is missing; quarantined to {q}, not moved in)")
             return 0
         if cmd == "check":
             info = check_release(args[0], policy=load_policy(for_signature=False))
