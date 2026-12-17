@@ -157,3 +157,13 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 绑定 c9e824a 的合并增量复审（第三轮 SEC-07 + Lane A2）在完成前被 Owner 手动停止，未产出结论。
 - 因此第三轮修复（a605cbf）与 Lane A2（c9e824a）均为**未复审**状态。按规则，未经 Owner 明确要求不重新启动该复审。
 - #106 保持 Draft，HEAD c9e824a，CI 30/30。SEC-07 保持 OPEN。
+
+## 增量复审 38c440c..c9e824a（重启）— APPROVE-WITH-NITS（2026-12-17）
+
+- 按 Owner 要求重启，从零开始。报告：`reviews/REVIEW-106-delta-c9e824a.md`。0 BLOCKER / 0 MAJOR。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN；R-1 仍阻塞任何真实激活。
+- SEC-07 第三轮：N-a、N-b、N-c、D-2 全部 RESOLVED；12 个伪造 `.next` 探针中，错误 id、较旧 release_index、生产环境下的 test_mode、`..` 名称、非对象 JSON 均被拒，策略不符的被当作过期移除。新增 N-a2 MINOR（发布目录已删的 `.next` 阻塞 `--finish-restamp`，错误不指明文件）与 N-a1/N-a3/N-a4 NIT。
+- Lane A2：FULL lock 仅注释变化（85 包 / 2042 哈希）；CORE 为子集（30/85，627 哈希）；验证器、bootstrap 与信任策略未改；每个 tarball 证明主体不同，记录绑定 tarball 摘要，CORE/FULL 不能互换。
+  - A2-2 MINOR：签名工作流未锁定 uv（日志 "Falling back to latest"），签名作业恢复 uv 缓存；构建隔离中的 setuptools 未哈希校验（FULL 已有、两种配置都受影响）。应在首个正式发布前修复。
+  - A2-3 NIT（文档两处不准确）；A2-1/A2-4/A2-5/A2-6 NOTE（主机无法锁定期望配置；CORE 未在 systemd/Caddy/PG 下运行，生产前应补；core-runtime-acceptance.yml paths 缺口）。
+- 计数：78 OK；84/84；run.py 46/48、run2.py 20/20、run3.py 10/10；新变异 11/18（存活为测试缺口或等价）；lockfile 工具 8 OK；CI 30/30；VM 150/0 双架构；CORE 1199/0/9/16，FULL 1215/9。
+- 待 Owner：生产 CORE 构建方式审核；R-1；是否进行下一轮修复（锁定 uv 并禁用缓存、setuptools 构建隔离、N-a1/N-a2 测试、CORE systemd 运行）。
