@@ -23,10 +23,15 @@ _ENTRY = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)")
 _HASH = re.compile(r"--hash=(sha256:[0-9a-f]{64})")
 
 
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def parse(path: str) -> tuple:
     """-> ({name: {"version", "hashes", "via", "text"}}, [index option lines])"""
     entries, options, cur = {}, [], None
-    for raw in open(path, encoding="utf-8").read().splitlines():
+    for raw in _read(path).splitlines():
         m = _ENTRY.match(raw)
         if m:
             name = m.group(1).lower().replace("_", "-")
@@ -96,7 +101,7 @@ def test_overlay(full_path: str, core_path: str) -> int:
 
 def comments_only(diff_path: str) -> int:
     changed = code = 0
-    for line in open(diff_path, encoding="utf-8").read().splitlines():
+    for line in _read(diff_path).splitlines():
         if line.startswith(("+++", "---")) or not line.startswith(("+", "-")):
             continue
         changed += 1

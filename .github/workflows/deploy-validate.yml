@@ -88,6 +88,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.13.17'   # the resolver the committed locks were generated with (compile-locks.sh)
+      - name: Lockfile tool unit tests (subset, test overlay, comments-only)
+        run: python3 deploy/scripts/test_lockfile_tool.py -v
       - name: Regenerate FULL and CORE locks (and check CORE is a subset of FULL)
         run: bash deploy/scripts/compile-locks.sh
       - name: Require no lockfile drift (FULL and CORE, tracked and untracked)
@@ -119,7 +121,8 @@ jobs:
           shellcheck --version | head -2
           shellcheck -S warning deploy/host/bin/lap-activate deploy/host/bin/lap-install-host deploy/host/bin/lap-preflight \
             deploy/host/bin/lap-healthcheck deploy/host/bin/lap-migrate deploy/host/bin/lap-check-media \
-            deploy/scripts/make-harness-variants.sh deploy/scripts/reproduce-sec07.sh deploy/scripts/validate-deployment.sh
+            deploy/scripts/make-harness-variants.sh deploy/scripts/reproduce-sec07.sh deploy/scripts/validate-deployment.sh \
+            deploy/scripts/validate-core-release.sh deploy/scripts/build-release.sh deploy/scripts/compile-locks.sh
 
   build:
     name: Release build
@@ -352,6 +355,7 @@ jobs:
       - name: CORE backend suite with the verified CORE release venv on ${{ matrix.arch }}
         env:
           AI_MODE: mock
+          PYTHONDONTWRITEBYTECODE: '1'   # pytest's assertion rewriting would otherwise try to cache into the release venv
           CLOUD_P1_REQUIRE_POSTGRES: '1'
           CLOUD_BACKUP_REQUIRE_PG_TOOLS: '1'
           CLOUD_DRILL_DISPOSABLE: 'yes'
