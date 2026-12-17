@@ -102,3 +102,13 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - Ruleset（只读）：仅 `main-protection-phase1`；无 tag ruleset、无 workflow 路径保护 —— 任何有写权限者可推 `v*` tag 指向修改过的 release-build.yml。建议新增 `v*` tag ruleset 与 workflow/deploy 必需审查；修改 Ruleset 需 Owner 决定。
 - NOT VERIFIED：正式策略正向路径（main 或 `v*` 运行）；真实主机/AWS 部署；离线验证仅在 CI VM `unshare -n` 下证明。
 - SEC-07 保持 OPEN；独立复审进行中（绑定 d9ad2c4）。之后在同一分支启动 Lane A2。
+
+## #106 独立复审结果 @d9ad2c4 — REQUEST-CHANGES（2026-12-17）
+
+- 报告：`reviews/REVIEW-106-d9ad2c4.md`。不代替 Codex 复审；原生 `security_review` 仍为 null。
+- 结论：F1–F5、F7、F8 PASS；F6 与补充项 3 PARTIAL（F-1）；补充项 8 的宿主状态 PARTIAL（m-2）；DEP-01/02/03 保留。32a7e20 合并干净。
+- **F-1 MAJOR**：`lap-verify-release` `_resolve`（:280-303）把绝对链接当作叶子后，外层 `..` 在虚拟栈上回退，导致 `deploy/escape -> ../venv/l/../../../etc` 被判为在根内，实际指向 `/etc`；`safe_unpack` 与 `verify_tree` 都接受。协调者已按代码人工复核确认。需有效签名才能利用，属纵深防御缺口，但违反规范。
+- **R-1 MAJOR（仓库设置，Owner 决定）**：main 规则 0 审批、无 code-owner；无 tag ruleset；`.github/workflows/`、`deploy/host/` 无保护；SEC-07 与 Release + deployment 不是必需检查。"只从 main 发布"不足：任何写权限者可自合并到 main 获得正式信任的证明。
+- MINOR：m-1 15 个真实测试缺口（复审员 48 个变异 27 杀死，6 个等价/冗余）；m-2 测试模式下验证的记录在关闭测试模式后仍可激活；m-3 `--upgrade-tools` 无降级门；m-4 unit lint 未限制 `OnFailure=`/`AmbientCapabilities=` 等；m-5 bootstrap 用发布自带验证器检查策略。NIT 2 个。
+- 计数复现：41 OK；25/25；REPRODUCED/FIXED；CI Release + deployment 两架构 124/0。Lockfiles 失败确认仅 76 行 `# via` 注释，无 pin/hash 变化。
+- 下一步：Lane A 修复 F-1（两跳单元测试 + VM 恶意包）、m-2、m-3、补测试；R-1 由 Owner 决定。SEC-07 保持 OPEN。
