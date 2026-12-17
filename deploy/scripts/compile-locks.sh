@@ -1,16 +1,33 @@
 #!/usr/bin/env bash
-# Regenerate the per-architecture lockfiles from backend/requirements.txt.
-# CPU-only torch (no CUDA stack), every wheel pinned by hash, Python 3.12, Linux.
+# Regenerate the per-architecture lockfiles (CPU-only torch, every wheel pinned
+# by hash, Python 3.12, Linux, manylinux_2_28):
+#   deploy/requirements/linux-<arch>.lock.txt       FULL profile (the release
+#       default) from backend/requirements.txt, which includes the four groups
+#       requirements-{core,local-ai,providers,dev}.txt
+#   deploy/requirements/linux-<arch>.core.lock.txt  CORE profile from
+#       backend/requirements-core.txt only, resolved with the FULL lock of the
+#       same architecture as a constraint, so CORE never picks a version the
+#       FULL lock does not pin. lockfile-tool.py subset then proves the CORE lock
+#       is a subset of the FULL lock (same versions, identical hash sets).
 # The PyTorch CPU index is an extra index; "unsafe-best-match" is safe here
 # because installs use --require-hashes: a file from any index is accepted only
-# if its hash is pinned in the lockfile (no dependency confusion).
+# if its hash is pinned in the lockfile (no dependency confusion). CORE uses the
+# same index options so that shared packages resolve to the same files.
+# The resolver is pinned in CI (astral-sh/setup-uv "version", deploy-validate.yml
+# and release-build.yml); use the same uv version locally (UV_EXPECTED below).
 set -euo pipefail
 repo="$(git rev-parse --show-toplevel)"
+UV_EXPECTED=0.13.17
+have="$(uv --version | awk '{print $2}')"
+[ "$have" = "$UV_EXPECTED" ] || echo "warning: uv $have, the lockfiles are generated with uv $UV_EXPECTED" >&2
+common=(--python-version 3.12
+  --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu
+  --index-strategy unsafe-best-match --generate-hashes --emit-index-url --no-header)
+cd "$repo"   # relative paths keep the "# via" annotations machine-independent
 for arch in aarch64 x86_64; do
-  uv pip compile "$repo/backend/requirements.txt" --python-version 3.12 \
-    --python-platform "$arch-manylinux_2_28" \
-    --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu \
-    --index-strategy unsafe-best-match \
-    --generate-hashes --emit-index-url --no-header \
-    -o "$repo/deploy/requirements/linux-$arch.lock.txt"
+  full="deploy/requirements/linux-$arch.lock.txt"
+  core="deploy/requirements/linux-$arch.core.lock.txt"
+  uv pip compile backend/requirements.txt --python-platform "$arch-manylinux_2_28" "${common[@]}" -o "$full"
+  uv pip compile backend/requirements-core.txt -c "$full" --python-platform "$arch-manylinux_2_28" "${common[@]}" -o "$core"
+  python3 deploy/scripts/lockfile-tool.py subset "$full" "$core"
 done

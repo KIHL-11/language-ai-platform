@@ -1,10 +1,27 @@
 #!/usr/bin/env bash
 # Reproducible release build for one Git commit and one CPU architecture.
-#   build-release.sh <git-commit> <output-dir>
+#   [LAP_PROFILE=full|core] build-release.sh <git-commit> <output-dir>
 # Must run on the target architecture (aarch64 or x86_64) with Python 3.12 and
 # Node 22+, because the venv contains native wheels and is built at its final
 # path ($LAP_RELEASE_ROOT/<sha>, default /opt/language-ai/releases/<sha>).
-# Produces <output-dir>/language-ai-<sha>-<arch>.tar.gz plus a .sha256 file.
+# Produces <output-dir>/language-ai-<sha>-<arch>.tar.gz (profile full, the
+# default) or <output-dir>/language-ai-<sha>-<arch>-core.tar.gz (profile core),
+# plus a .sha256 file. Both have the archive root <sha> (release_id = commit, as
+# the SEC-07 verifier requires), so a host installs ONE profile per commit.
+#
+# Profiles (deploy/README.md "Deployment profiles"):
+#   full  backend/requirements.txt via deploy/requirements/linux-<arch>.lock.txt;
+#         venv with pip and a copied interpreter (python -m venv --copies),
+#         installed by uv (pip as fallback); the unchanged release default.
+#   core  backend/requirements-core.txt via linux-<arch>.core.lock.txt (a subset
+#         of the full lock: same versions and hashes); venv WITHOUT pip
+#         (--without-pip) linked to /usr/bin/python3.12, installed by pip
+#         from a separate tool venv with
+#         --require-hashes --no-deps, site-packages compiled here to
+#         checked-hash bytecode. PENDING Owner/independent
+#         review; not the same thing as the A4 measurement venv.
+# The profile is recorded in RELEASE.json ("profile", "requirements") and in
+# deploy/PROFILE, which MANIFEST.v2 lists like every other file.
 #
 # Inputs are pinned: the exact commit (git archive), the frontend lockfile
 # (npm ci), and deploy/requirements/linux-<arch>.lock.txt (every wheel pinned
@@ -27,7 +44,12 @@ sha="$(git -C "$repo" rev-parse --verify "$commit^{commit}")"
 tree="$(git -C "$repo" rev-parse "$sha^{tree}")"
 arch="$(uname -m)"
 case "$arch" in aarch64|x86_64) ;; *) echo "unsupported architecture $arch" >&2; exit 2 ;; esac
-lock="deploy/requirements/linux-$arch.lock.txt"
+profile="${LAP_PROFILE:-full}"
+case "$profile" in
+  full) lock="deploy/requirements/linux-$arch.lock.txt"; reqs=backend/requirements.txt; suffix="" ;;
+  core) lock="deploy/requirements/linux-$arch.core.lock.txt"; reqs=backend/requirements-core.txt; suffix="-core" ;;
+  *) echo "LAP_PROFILE must be full or core, not $profile" >&2; exit 2 ;;
+esac
 root="${LAP_RELEASE_ROOT:-/opt/language-ai/releases}"
 dest="$root/$sha"
 python="${LAP_PYTHON:-python3.12}"
@@ -54,33 +76,59 @@ cp -a "$work/frontend/dist" "$dest/frontend/dist"
 mkdir -p "$dest/deploy"
 cp -a "$work/deploy/host" "$work/deploy/requirements" "$dest/deploy/"
 cp -a "$work/deploy/README.md" "$dest/deploy/" 2>/dev/null || true
+printf '%s\n' "$profile" > "$dest/deploy/PROFILE"
 
-echo "[3/5] venv from $lock (hash-checked)"
-# --copies: the interpreter is copied, not symlinked to /usr/bin, so the release
-# carries no absolute links (safe to extract with any tar) and is self-contained.
-"$python" -m venv --copies "$dest/venv"
-if command -v uv >/dev/null 2>&1; then
-  uv pip install --quiet --python "$dest/venv/bin/python" --require-hashes --no-deps \
-    --index-strategy unsafe-best-match -r "$work/$lock"
+echo "[3/5] $profile venv from $lock (hash-checked)"
+if [ "$profile" = core ]; then
+  # CORE: no pip in the venv (the release is read-only and verified; nothing is
+  # ever installed into it on the host); every file hash-pinned.
+  # Interpreter: the venv default links (python, python3 -> python3.12 ->
+  # /usr/bin/python3.12), the one absolute link the SEC-07 trust policy allows
+  # (policy.json python_symlink_targets). The stdlib comes from the host's
+  # python3.12 in either case (pyvenv.cfg home); --copies would add three
+  # 7.6 MiB interpreter copies, about 23 MiB over the CORE disk budget.
+  # The installer is pip from a separate tool venv OUTSIDE the release (pip >=
+  # 22.3 for --python), with no cache, so every file comes from the index and is
+  # checked against the lock. Not --only-binary: eng-to-ipa 0.0.2 exists only as
+  # an sdist (hash-pinned), which the full profile builds as well.
+  "$python" -m venv --without-pip "$dest/venv"
+  "$python" -m venv "$work/pip-tool"
+  "$work/pip-tool/bin/pip" --version
+  "$work/pip-tool/bin/pip" --python "$dest/venv/bin/python" install --quiet --no-cache-dir --no-compile \
+    --disable-pip-version-check --require-hashes --no-deps -r "$work/$lock"
+  "$work/pip-tool/bin/pip" --python "$dest/venv/bin/python" check
+  # Bytecode kept: compiled once here, checked-hash like backend/ (valid after
+  # the archive normalises mtimes; nothing is written at runtime), listed in the
+  # manifest. The interpreter's own stdlib comes from the host's python3.12.
+  SOURCE_DATE_EPOCH="$epoch" "$dest/venv/bin/python" -m compileall -q -j 0 --invalidation-mode checked-hash \
+    "$dest/venv/lib/python3.12/site-packages" >/dev/null
 else
-  "$dest/venv/bin/pip" install --quiet --require-hashes --no-deps -r "$work/$lock"
+  # --copies: the interpreter is copied, not symlinked to /usr/bin, so the release
+  # carries no absolute links (safe to extract with any tar).
+  "$python" -m venv --copies "$dest/venv"
+  if command -v uv >/dev/null 2>&1; then
+    uv pip install --quiet --python "$dest/venv/bin/python" --require-hashes --no-deps \
+      --index-strategy unsafe-best-match -r "$work/$lock"
+  else
+    "$dest/venv/bin/pip" install --quiet --require-hashes --no-deps -r "$work/$lock"
+  fi
+  PYTHONDONTWRITEBYTECODE=1 "$dest/venv/bin/python" -m pip check >/dev/null 2>&1 || PYTHONDONTWRITEBYTECODE=1 "$dest/venv/bin/python" -c 'import importlib.metadata as m; print("installed", len(list(m.distributions())), "distributions")'
 fi
-PYTHONDONTWRITEBYTECODE=1 "$dest/venv/bin/python" -m pip check >/dev/null 2>&1 || PYTHONDONTWRITEBYTECODE=1 "$dest/venv/bin/python" -c 'import importlib.metadata as m; print("installed", len(list(m.distributions())), "distributions")'
 
 echo "[4/5] provenance"
 (cd "$dest/backend" && SOURCE_DATE_EPOCH="$epoch" "$dest/venv/bin/python" -m compileall -q --invalidation-mode checked-hash . >/dev/null)
 # Nothing runs from the release after this point: the manifest is final.
 chmod -R go-w "$dest"
 python3 -I "$work/deploy/host/bin/lap-verify-release" build-manifest "$dest" > "$dest/MANIFEST.v2"
-PYTHONDONTWRITEBYTECODE=1 python3 -I - "$dest" "$sha" "$tree" "$arch" "$epoch" "$work/$lock" "$index" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$dest" "$sha" "$tree" "$arch" "$epoch" "$work/$lock" "$index" "$profile" "$reqs" <<'PY'
 import hashlib, json, subprocess, sys
-dest, sha, tree, arch, epoch, lock, index = sys.argv[1:]
+dest, sha, tree, arch, epoch, lock, index, profile, reqs = sys.argv[1:]
 node = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip()
 cfg = dict(line.split(" = ", 1) for line in open(f"{dest}/venv/pyvenv.cfg").read().splitlines() if " = " in line)
 json.dump({
     "commit": sha, "tree": tree, "arch": arch, "source_date_epoch": int(epoch),
     "release_id": sha, "release_index": int(index), "manifest_format": 2,
-    "python": cfg.get("version", "?"), "node": node,
+    "python": cfg.get("version", "?"), "node": node, "profile": profile, "requirements": reqs,
     "lockfile": "deploy/" + lock.split("/deploy/", 1)[1] if "/deploy/" in lock else lock,
     "lockfile_sha256": hashlib.sha256(open(lock, "rb").read()).hexdigest(),
     "manifest_sha256": hashlib.sha256(open(f"{dest}/MANIFEST.v2", "rb").read()).hexdigest(),
@@ -89,7 +137,7 @@ PY
 chmod 0644 "$dest/MANIFEST.v2" "$dest/RELEASE.json"
 
 echo "[5/5] archive"
-name="language-ai-$sha-$arch.tar.gz"
+name="language-ai-$sha-$arch$suffix.tar.gz"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" -C "$root" -cf - "$sha" | gzip -n > "$out/$name"
 (cd "$out" && sha256sum "$name" > "$name.sha256")
 echo "release: $out/$name"

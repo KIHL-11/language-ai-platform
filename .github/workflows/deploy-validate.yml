@@ -4,7 +4,9 @@ name: Deployment validation (isolated, no AWS)
 #    mocked provider, the SES sender policy evaluated against documented IAM
 #    semantics, and Checkov with the reviewed exceptions in
 #    deploy/terraform/.checkov.yaml;
-#  - lockfiles: deploy/requirements/*.lock.txt are current for backend/requirements.txt;
+#  - lockfiles: deploy/requirements/linux-<arch>.lock.txt (FULL) and
+#    linux-<arch>.core.lock.txt (CORE) are current for backend/requirements*.txt,
+#    and each CORE lock is a subset of the FULL lock (same versions and hashes);
 #  - release trust (SEC-07): verifier unit tests, mutation tests and a
 #    reproduction of the pre-SEC-07 behaviour (no root, no network);
 #  - the release is built and attested by release-build.yml (the formal signer
@@ -14,13 +16,25 @@ name: Deployment validation (isolated, no AWS)
 #    ML stack imports, the full backend suite with the release venv, and the
 #    complete systemd + Caddy + PostgreSQL deployment on a throwaway VM
 #    (deploy/scripts/validate-deployment.sh systemd), including the media volume
-#    fail-closed checks on real ext4 loop devices (deploy/scripts/test-media-volume.sh).
+#    fail-closed checks on real ext4 loop devices (deploy/scripts/test-media-volume.sh);
+#  - per architecture, the CORE profile release (V2-R1 step 7): the attested
+#    CORE tarball through the SEC-07 verifier (deploy/scripts/validate-core-release.sh),
+#    the CORE backend suite with the CORE release venv (marker-based
+#    deselection, reconciled by .github/scripts/audit_core_selection.py), and a
+#    start + /api/health check of the CORE release. The systemd + Caddy
+#    deployment itself is validated once, with the FULL release (same units and
+#    T0 tools for both profiles).
 on:
   pull_request:
     branches: [main]
     paths:
       - 'deploy/**'
-      - 'backend/requirements.txt'
+      # every requirements group, not only the umbrella file: a pin change in
+      # requirements-core.txt (or -local-ai, -providers, -dev) changes the locks
+      - 'backend/requirements*.txt'
+      - '.github/scripts/audit_skips.py'
+      - '.github/scripts/audit_core_selection.py'
+      - '.github/scripts/require_postgres.py'
       - '.github/workflows/deploy-validate.yml'
       - '.github/workflows/release-build.yml'
   workflow_dispatch:
@@ -72,9 +86,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - run: bash deploy/scripts/compile-locks.sh
-      - name: Require no lockfile drift
-        run: git diff --exit-code -- deploy/requirements
+        with:
+          version: '0.13.17'   # the resolver the committed locks were generated with (compile-locks.sh)
+      - name: Regenerate FULL and CORE locks (and check CORE is a subset of FULL)
+        run: bash deploy/scripts/compile-locks.sh
+      - name: Require no lockfile drift (FULL and CORE, tracked and untracked)
+        run: |
+          git diff -- deploy/requirements > "$RUNNER_TEMP/locks.diff"
+          python3 deploy/scripts/lockfile-tool.py comments-only "$RUNNER_TEMP/locks.diff" || true
+          git status --porcelain -- deploy/requirements
+          git diff --exit-code --stat -- deploy/requirements
+          test -z "$(git status --porcelain -- deploy/requirements)"
+          for a in x86_64 aarch64; do test -f "deploy/requirements/linux-$a.lock.txt" && test -f "deploy/requirements/linux-$a.core.lock.txt"; done
 
   trust:
     name: Release trust unit + mutation tests (SEC-07)
@@ -235,3 +258,146 @@ jobs:
           sudo journalctl -u language-ai -u language-ai-media-check --no-pager | head -40 || true
           sudo systemctl show -p EnvironmentFiles language-ai || true
           sudo cat "$RUNNER_TEMP/validate-logs/sec07.log" 2>/dev/null || true
+
+  core-release:
+    # V2-R1 step 7: the CORE profile release on both architectures. Smallest
+    # coverage that still exercises every CORE-specific input: the attested
+    # CORE tarball, the real T0 verifier on it, its venv (suite + start).
+    name: CORE release (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ matrix.arch }}-core
+          path: ${{ runner.temp }}/dist
+      - name: Host packages (PostgreSQL 16, Python 3.12 venv)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-16 postgresql-client-16 python3.12-venv
+          uname -m; python3.12 --version
+      - name: Workstation step (SEC-07 6.4) - verify the attested CORE release with gh on the runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tarball=$(ls "$RUNNER_TEMP"/dist/language-ai-*-${{ matrix.arch }}-core.tar.gz)
+          sha=$(basename "$tarball" | sed -E 's/^language-ai-([0-9a-f]{40})-.*/\1/')
+          test "$sha" = "$GITHUB_SHA"
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+          echo "RELEASE_DIR=/opt/language-ai/releases/$sha" >> "$GITHUB_ENV"
+          (cd "$RUNNER_TEMP/dist" && sha256sum -c "$(basename "$tarball").sha256")
+          gh attestation verify "$tarball" --bundle "$RUNNER_TEMP/dist/attestation.jsonl" \
+            --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners --format json \
+            | python3 -c 'import json,sys; r=json.load(sys.stdin)[0]["verificationResult"]; c=r["signature"]["certificate"]; print({k: c.get(k) for k in ("sourceRepositoryURI","sourceRepositoryRef","sourceRepositoryDigest","buildSignerURI","runnerEnvironment")}); print("subjects:", [s["name"] for s in r["statement"]["subject"]])'
+      - name: SEC-07 verifier on the CORE release (T0 install, signature, unpack, manifest, profile, tamper)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATE_BUNDLE: ${{ runner.temp }}/dist/attestation.jsonl
+          VALIDATE_HARNESS_SOURCE_REF: ${{ github.ref }}
+        run: |
+          sudo -E setsid --wait timeout --kill-after=30 900 bash deploy/scripts/validate-core-release.sh "$TARBALL" \
+            "deploy/requirements/linux-${{ matrix.arch }}.lock.txt" "deploy/requirements/linux-${{ matrix.arch }}.core.lock.txt"
+      - name: Hash enforcement refuses a wheel whose hash is not in the lock
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/pip-tool"
+          "$RUNNER_TEMP/pip-tool/bin/pip" --version
+          python3.12 -m venv --without-pip "$RUNNER_TEMP/hash-probe"
+          python3 - deploy/requirements/linux-${{ matrix.arch }}.core.lock.txt "$RUNNER_TEMP/bad.lock" <<'PY'
+          import re, sys
+          src, out = sys.argv[1:]
+          text = open(src).read()
+          entry = re.search(r"^wordsegment==.*?(?=^\S|\Z)", text, re.M | re.S).group(0)
+          opts = "".join(l + "\n" for l in text.splitlines() if l.startswith("--"))
+          open(out, "w").write(opts + re.sub(r"sha256:[0-9a-f]{64}", "sha256:" + "0" * 64, entry))
+          PY
+          if "$RUNNER_TEMP/pip-tool/bin/pip" --python "$RUNNER_TEMP/hash-probe/bin/python" install --no-cache-dir \
+               --require-hashes --no-deps -r "$RUNNER_TEMP/bad.lock" > "$RUNNER_TEMP/bad.out" 2>&1; then
+            echo "a wheel with an unpinned hash was installed"; cat "$RUNNER_TEMP/bad.out"; exit 1
+          fi
+          grep -E "DO NOT MATCH THE HASHES|do not match" "$RUNNER_TEMP/bad.out"
+      - name: CORE venv size - production method vs. reference with pip (MiB, informational)
+        run: |
+          echo "production CORE venv ($RELEASE_DIR/venv): $(du -s --block-size=1M "$RELEASE_DIR/venv" | cut -f1) MiB disk, $(du -s --apparent-size --block-size=1M "$RELEASE_DIR/venv" | cut -f1) MiB apparent"
+          # Same install and bytecode step as build-release.sh, but WITH pip in the venv.
+          ref="$RUNNER_TEMP/core-ref-with-pip"
+          python3.12 -m venv "$ref"
+          "$RUNNER_TEMP/pip-tool/bin/pip" --python "$ref/bin/python" install --quiet --no-cache-dir --no-compile \
+            --disable-pip-version-check --require-hashes --no-deps -r deploy/requirements/linux-${{ matrix.arch }}.core.lock.txt
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" "$ref/bin/python" -m compileall -q -j 0 \
+            --invalidation-mode checked-hash "$ref/lib/python3.12/site-packages" > /dev/null 2>&1
+          echo "reference with pip ($("$ref/bin/python" -m pip --version | cut -d' ' -f1-2)): $(du -s --block-size=1M "$ref" | cut -f1) MiB disk, $(du -s --apparent-size --block-size=1M "$ref" | cut -f1) MiB apparent"
+      - name: Disposable PostgreSQL 16 on loopback
+        run: |
+          sudo systemctl start postgresql.service
+          for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
+          sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE language_ai_test LOGIN SUPERUSER PASSWORD 'language_ai_test'" \
+            -c "CREATE DATABASE language_ai_test OWNER language_ai_test"
+      - name: CORE backend suite with the verified CORE release venv on ${{ matrix.arch }}
+        env:
+          AI_MODE: mock
+          CLOUD_P1_REQUIRE_POSTGRES: '1'
+          CLOUD_BACKUP_REQUIRE_PG_TOOLS: '1'
+          CLOUD_DRILL_DISPOSABLE: 'yes'
+          CLOUD_PG_BIN: /usr/lib/postgresql/16/bin
+          TEST_POSTGRES_DSN: postgresql://language_ai_test:language_ai_test@127.0.0.1:5432/language_ai_test
+        run: |
+          # pytest is not part of the CORE release: its hash-pinned closure from the
+          # FULL lock goes to a directory OUTSIDE the release (PYTHONPATH only).
+          python3 deploy/scripts/lockfile-tool.py test-overlay deploy/requirements/linux-${{ matrix.arch }}.lock.txt \
+            deploy/requirements/linux-${{ matrix.arch }}.core.lock.txt > "$RUNNER_TEMP/test-overlay.lock"
+          "$RUNNER_TEMP/pip-tool/bin/pip" install --quiet --no-cache-dir --require-hashes --no-deps \
+            --target "$RUNNER_TEMP/test-overlay" -r "$RUNNER_TEMP/test-overlay.lock"
+          ls "$RUNNER_TEMP/test-overlay"
+          export PYTHONPATH="backend:$RUNNER_TEMP/test-overlay"
+          py="$RELEASE_DIR/venv/bin/python"
+          "$py" .github/scripts/require_postgres.py
+          "$py" -m pytest -q -rs -p no:cacheprovider backend/tests -m "not local_ai and not providers" \
+            --junitxml "$RUNNER_TEMP/core-junit.xml"
+          python3 .github/scripts/audit_skips.py "$RUNNER_TEMP/core-junit.xml"
+          "$py" .github/scripts/audit_core_selection.py "$RUNNER_TEMP/core-junit.xml" backend/tests
+      - name: The suite left the verified CORE release unchanged (read-only, bytecode already present)
+        run: sudo LAP_TEST_MODE=1 /usr/local/sbin/lap-verify-release check "$RELEASE_DIR"
+      - name: Start the CORE release and wait for /api/health on ${{ matrix.arch }}
+        env:
+          AI_MODE: mock
+        run: |
+          # A writable copy: the backend writes backend/storage and backend/media
+          # at import time (on a host they are bind mounts, language-ai.service).
+          run="$RUNNER_TEMP/core-run"; mkdir -p "$run"
+          tar -xzf "$TARBALL" -C "$run"
+          app="$run/$(basename "$RELEASE_DIR")"
+          cd "$app/backend"
+          start=$(date +%s.%N)
+          "$app/venv/bin/python" -m uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1 > "$RUNNER_TEMP/uvicorn.log" 2>&1 &
+          pid=$!
+          code=000
+          for i in $(seq 1 600); do
+            code=$(curl -s -o "$RUNNER_TEMP/health.json" -w '%{http_code}' http://127.0.0.1:8000/api/health || true)
+            [ "$code" = 200 ] && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.05
+          done
+          end=$(date +%s.%N)
+          echo "first /api/health 200 after $(python3 -c "print(round($end - $start, 2))") s (runner, warm cache, informational)"
+          head -c 600 "$RUNNER_TEMP/health.json"; echo
+          grep VmRSS "/proc/$pid/status" || true
+          kill "$pid"; wait "$pid" 2>/dev/null || true
+          tail -20 "$RUNNER_TEMP/uvicorn.log"
+          test "$code" = 200

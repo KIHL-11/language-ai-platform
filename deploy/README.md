@@ -7,7 +7,8 @@ Status: **reviewed design and tooling; nothing applied to AWS.** Every step that
 | Path | What |
 |---|---|
 | `terraform/` | AWS infrastructure (one root, one tfvars file per environment): VPC, security groups, EC2 (ARM64 by default, x86_64 fallback), EBS media volume, RDS PostgreSQL 16, KMS, IAM, DLM snapshots, SES identity, SNS alarms, budgets. `terraform validate` and Checkov run in CI; there is no apply in CI. |
-| `requirements/linux-{aarch64,x86_64}.lock.txt` | Every Python wheel pinned by hash. CPU-only torch, so no 3 GB CUDA stack. Regenerate with `scripts/compile-locks.sh`. |
+| `requirements/linux-{aarch64,x86_64}.lock.txt` | FULL profile (the release default): every Python wheel pinned by hash, from `backend/requirements.txt` (all four groups). CPU-only torch, so no 3 GB CUDA stack. Regenerate with `scripts/compile-locks.sh` (uv 0.13.17, as in CI). |
+| `requirements/linux-{aarch64,x86_64}.core.lock.txt` | CORE profile: `backend/requirements-core.txt` only, resolved with the FULL lock as a constraint. `scripts/lockfile-tool.py subset` proves it is a subset of the FULL lock (same versions, identical hash sets); CI checks both are current. |
 | `scripts/build-release.sh` | Reproducible release for one commit and one architecture. Produces `RELEASE.json` (provenance, `release_id`, `release_index`) and `MANIFEST.v2` (backend, frontend, deploy **and venv**, bytecode included, with modes and symlink targets). |
 | `host/trust/policy.json` | The formal trust policy (T0): which repository, signer workflow and source refs a release attestation must come from. |
 | `scripts/validate-deployment.sh` | Isolated end-to-end validation on a throwaway host (systemd or direct mode). |
@@ -107,6 +108,40 @@ Operator procedure for a policy change: run `--upgrade-tools` from the release t
    3. Switch `current` atomically and restart.
    4. Health check (`lap-healthcheck --full`). On failure it re-verifies the previous release and **switches back automatically**, exiting non-zero; if the previous release no longer verifies it stops the service instead (exit 3).
 
+## Deployment profiles
+
+Status: **CORE is pending Owner / independent review.** FULL stays the release default; nothing about it changed except two metadata entries (below).
+
+| | FULL (default) | CORE |
+|---|---|---|
+| Requirements | `backend/requirements.txt` (core + local-ai + providers + dev) | `backend/requirements-core.txt` only |
+| Lock | `requirements/linux-<arch>.lock.txt` | `requirements/linux-<arch>.core.lock.txt` (subset of the FULL lock) |
+| Build | `bash deploy/scripts/build-release.sh <commit> <out>` | `LAP_PROFILE=core bash deploy/scripts/build-release.sh <commit> <out>` |
+| Tarball | `language-ai-<sha>-<arch>.tar.gz` | `language-ai-<sha>-<arch>-core.tar.gz` |
+| CI artifact | `release-<arch>` | `release-<arch>-core` |
+| Capabilities | everything | local Whisper, semantic retrieval (sentence-transformers), Edge TTS, yt-dlp and Azure answer 503 `dependency_missing` |
+
+Both tarballs have the archive root `<sha>` (`release_id` = commit, as the SEC-07 verifier requires), are built by the same `release-build.yml` job matrix and attested with the same signer identity, and go through the same `lap-verify-release install` / `check` / `lap-activate` path. A host therefore installs **one** profile per commit. To tell which one is installed, read `RELEASE.json` `profile` (`full` or `core`) together with `requirements` and `lockfile`/`lockfile_sha256`, or `deploy/PROFILE` (listed in `MANIFEST.v2`, so `lap-verify-release check` covers it); `RELEASE.json` itself is bound by the signature and the verified record. These two entries are the only change to a FULL release.
+
+### How the production CORE venv is built (pending Owner / independent review)
+
+This is the production method in `build-release.sh`. It is **not** the A4 measurement (`docs/v2-review/14-CORE-RUNTIME-IMPL-SPEC.md` §9.2) and is not claimed to be; it is close to it, and the differences are listed.
+
+| Question | CORE production build |
+|---|---|
+| pip in the venv | **No.** `python3.12 -m venv --without-pip /opt/language-ai/releases/<sha>/venv`. Reason: the release is read-only and manifest-verified; nothing is ever installed into it on the host (a new dependency is a new attested release), so pip is dead weight (about 15 MiB) and one more tool inside the trust boundary. |
+| Installer | pip from a **separate tool venv outside the release** (`python3.12 -m venv <work>/pip-tool`, the runner's python3.12-venv pip, 24.0 on Ubuntu 24.04), `--python` targeting the release venv. |
+| Install command | `<work>/pip-tool/bin/pip --python <release>/venv/bin/python install --quiet --no-cache-dir --no-compile --disable-pip-version-check --require-hashes --no-deps -r deploy/requirements/linux-<arch>.core.lock.txt`, then `pip --python … check`. |
+| Hash enforcement | `--require-hashes --no-deps`, exactly like FULL: every file must match a hash in the lock, and nothing outside the lock is resolved. Not `--only-binary :all:` (FULL does not use it either): `eng-to-ipa==0.0.2` is published only as an sdist (one pinned hash) and is built at release-build time; its build backend (setuptools) comes from pip's isolated build environment and is not hash-pinned. The same holds for FULL. |
+| Bytecode | **Kept.** `site-packages` is compiled at build time with `SOURCE_DATE_EPOCH=<commit time> python -m compileall --invalidation-mode checked-hash` (like `backend/`), so it stays valid after the archive normalises mtimes, nothing is written at runtime, and every `.pyc` is in `MANIFEST.v2`. |
+| Interpreter | The venv default links `python`, `python3 -> python3.12 -> /usr/bin/python3.12`: the one absolute link the formal trust policy allows (`python_symlink_targets`). FULL copies the interpreter (`--copies`, three 7.6 MiB copies); the stdlib comes from the host's python3.12 in both cases (`pyvenv.cfg` `home`). |
+
+Differences from the A4 measurement venv: the A4 venv used pip's default timestamp bytecode (written by pip), no hashes (`-r backend/requirements-core.txt`) and an unconstrained resolution; the production venv uses the hashed CORE lock, checked-hash bytecode compiled after the install, and is built at its final path. Both have the same 30 distributions, but A4 resolves freshly, so transitive versions can drift from the lock (on 2026-12-17 outside CI: idna 3.22 and urllib3 2.8.1 in the A4 venv, 3.21 and 2.8.0 in the lock). The measured sizes are reported per architecture by the `CORE release (<arch>)` job in `deploy-validate.yml` (`du -s --block-size=1M`, disk and apparent), next to a reference venv built the same way **with** pip.
+
+Measured on x86_64 (Python 3.12.3, pip 24.0, this method outside CI, 2026-12-17): **158 MiB disk / 149 MiB apparent** without pip; 173 / 162 MiB with pip (+15 MiB); 134 MiB disk without pip and without bytecode. With `--copies` the same venv would be 181 MiB. The CI values per architecture are recorded in the PR.
+
+CI coverage of CORE (`deploy-validate.yml`, both architectures): the locks are current and CORE is a subset of FULL; the CORE tarball is built and attested by `release-build.yml`; `gh attestation verify` on the runner; `deploy/scripts/validate-core-release.sh` on the throwaway VM (T0 bootstrap from the CORE tarball, formal policy refuses the pull-request attestation, harness-only policy install + `check`, appended byte refused, `.pyc` tamper refused, profile metadata, installed set = CORE lock, no pip, no optional packages); a mismatched hash is refused; the CORE backend suite with the verified CORE venv (`-m "not local_ai and not providers"`, `audit_skips.py`, `audit_core_selection.py`); `check` again after the suite; and a start + `/api/health`. Not run for CORE: the systemd + Caddy + PostgreSQL deployment of `validate-deployment.sh` (same units and T0 tools; run once, with FULL), and the A5–A7 measurements.
+
 ## ARM64 and x86_64
 
 - **Default:** Graviton (`t4g.medium`, 4 GiB; with CPU-only torch, the peak RSS with all ML libraries imported, measured in CI, is 533 MB on aarch64 and 550 MB on x86_64, before model weights; the app process is about 115 MB after the full deployment validation).
@@ -117,7 +152,8 @@ Operator procedure for a policy change: run `--upgrade-tools` from the release t
 ## Validation (isolated, no AWS)
 
 ```bash
-bash deploy/scripts/build-release.sh HEAD /tmp/dist
+bash deploy/scripts/build-release.sh HEAD /tmp/dist                    # FULL (default)
+LAP_PROFILE=core bash deploy/scripts/build-release.sh HEAD /tmp/dist   # CORE
 sudo VALIDATE_PG_SUPERUSER_URL=postgresql://... bash deploy/scripts/validate-deployment.sh /tmp/dist/language-ai-<sha>-<arch>.tar.gz systemd
 ```
 

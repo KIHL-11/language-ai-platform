@@ -3,11 +3,16 @@ name: Release build (attested)
 # (deploy/host/trust/policy.json, SEC-07 F1): signer workflow
 # KIHL-11/language-ai-platform/.github/workflows/release-build.yml, source ref
 # refs/heads/main or refs/tags/v*, GitHub-hosted runners only.
-# Per architecture it builds the release (deploy/scripts/build-release.sh) and
+# Per architecture and deployment profile (full: the release default; core:
+# requirements-core.txt only, deploy/README.md "Deployment profiles") it builds
+# the release (deploy/scripts/build-release.sh, LAP_PROFILE) and
 # creates a GitHub artifact attestation (SLSA provenance, Sigstore) binding the
 # tarball sha256 to this repository, this workflow, the source ref and the
-# commit. The tarball and the attestation bundle are uploaded as a workflow
-# artifact for offline verification (gh attestation verify --bundle). It does
+# commit - the same signer identity for both profiles, so the SEC-07 policy
+# treats a CORE tarball exactly like a FULL one. The tarball and the attestation
+# bundle are uploaded as a workflow artifact (release-<arch> for full,
+# release-<arch>-core for core) for offline verification (gh attestation
+# verify --bundle). It does
 # not create a GitHub Release and deploys nothing.
 # deploy-validate.yml calls it for pull requests (workflow_call): those
 # attestations carry refs/pull/<n>/merge, which the formal policy REJECTS; the
@@ -30,15 +35,27 @@ permissions:
 
 jobs:
   build:
-    name: Build + attest (${{ matrix.arch }})
+    name: Build + attest (${{ matrix.arch }}${{ matrix.profile == 'core' && ', core' || '' }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
             runner: ubuntu-24.04
+            profile: full
+            artifact: release-x86_64
           - arch: aarch64
             runner: ubuntu-24.04-arm
+            profile: full
+            artifact: release-aarch64
+          - arch: x86_64
+            runner: ubuntu-24.04
+            profile: core
+            artifact: release-x86_64-core
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            profile: core
+            artifact: release-aarch64-core
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -58,13 +75,15 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q python3.12-venv
-      - name: Build the release (reproducible inputs, CPU-only torch)
+      - name: Build the ${{ matrix.profile }} release (reproducible inputs, hash-checked lock)
+        env:
+          LAP_PROFILE: ${{ matrix.profile }}
         run: |
           sudo install -d -m 0755 -o "$USER" /opt/language-ai /opt/language-ai/releases
           bash deploy/scripts/build-release.sh HEAD "$RUNNER_TEMP/dist"
           echo "RELEASE_DIR=/opt/language-ai/releases/$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: SEC-07 harness variants (pull requests only, never main or tags)
-        if: inputs.harness_variants && github.event_name == 'pull_request'
+        if: inputs.harness_variants && github.event_name == 'pull_request' && matrix.profile == 'full'
         run: bash deploy/scripts/make-harness-variants.sh "$RELEASE_DIR" "$RUNNER_TEMP/dist/harness" "$GITHUB_REF"
       - name: Attest build provenance
         id: attest
@@ -81,7 +100,7 @@ jobs:
           ls -lR "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.arch }}
+          name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/dist
           retention-days: 7
           if-no-files-found: error

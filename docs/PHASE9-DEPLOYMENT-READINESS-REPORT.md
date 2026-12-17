@@ -104,6 +104,14 @@
 - **x86_64 备选**：同样 1053/9 和 39/39。切换方法：在 tfvars 中设置 `cpu_architecture = "x86_64"`、`instance_type = "t3.medium"`，使用 x86_64 锁文件。
 - **仍需在真实 EC2 上确认**：Graviton 实例上的 Whisper 模型首次下载和实际转写，以及加载模型后的内存峰值（runbook 第 3 节）。
 
+### 2.6 CORE 部署 profile（V2-R1 第 7 步，**待 Owner / 独立审核**）
+
+- 默认 release 仍是 FULL（`backend/requirements.txt`，`linux-<arch>.lock.txt`），内容不变；只多了两项元数据：`RELEASE.json` 的 `profile`/`requirements`，以及 `deploy/PROFILE`（列在 `MANIFEST.v2` 中）。
+- CORE：`LAP_PROFILE=core build-release.sh`，lock 为 `linux-<arch>.core.lock.txt`（由 `requirements-core.txt` 生成，以 FULL lock 为约束；`lockfile-tool.py subset` 证明版本和哈希与 FULL 完全一致），tarball 为 `language-ai-<sha>-<arch>-core.tar.gz`，由同一个 `release-build.yml` 构建和签名，SEC-07 验证路径与 FULL 相同。
+- 生产 CORE venv 的构建方式（详见 `deploy/README.md`「How the production CORE venv is built」）：**不含 pip**（`venv --without-pip`）；用 release 之外的独立工具 venv 中的 pip，`--require-hashes --no-deps --no-cache-dir` 按 CORE lock 安装；**保留字节码**（构建时 `compileall --invalidation-mode checked-hash`）；解释器为指向 `/usr/bin/python3.12` 的符号链接（信任策略允许的唯一绝对链接）。
+- 这**不等同于** A4 的测量方法（A4 不带哈希、重新解析、由 pip 写 timestamp 字节码）。Owner 规则：A4 的无 pip 测量不得自动等同于生产方案；本方案需经审核。
+- 每种架构的实测大小由 `deploy-validate.yml` 的 `CORE release (<arch>)` job 输出，写入 PR #106。
+
 ## 3. Task C — AWS Staging 操作手册
 
 `docs/DEPLOYMENT-AWS-STAGING-RUNBOOK.md`，内容包括：
