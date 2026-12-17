@@ -124,10 +124,29 @@ MUTANTS = [
     ("P9 reverify: falls back to the directory's RELEASE.json",
      '        if m is None or not m.isreg():\n            raise Refused("the tarball has no regular RELEASE.json")\n        signed = hashlib.sha256(tf.extractfile(m).read()).hexdigest()',
      '        signed = hashlib.sha256(tf.extractfile(m).read()).hexdigest() if m is not None and m.isreg() else sha256_file(os.path.join(rel, RELEASE_JSON))'),
-    ("N-a commit: staged record moved without the check", "        check_release(os.path.join(releases, rid), policy=current, state_dir=state_dir, releases=releases,\n"
-     "                      check_owner=check_owner, test=test, policy_sha256=current_sha, record_file=staged)\n", ""),
-    ("N-a commit: record staged for another policy moved in", "        if policy_of != current_sha:\n            stale.append(staged)\n            continue\n", ""),
-    ("N-a commit: stale staging and *.tmp-* not removed", "    for p in stale + temps:\n        os.unlink(p)\n", ""),
+    ("N-a commit: staged record moved without the check", "        try:\n            check_release(os.path.join(releases, rid), policy=current, state_dir=state_dir, releases=releases,\n"
+     "                          check_owner=check_owner, test=test, policy_sha256=current_sha, record_file=path)\n"
+     "        except Refused as e:\n", "        if False:\n"),
+    ("N-a commit: record staged for another policy moved in", "        if rec.get(\"policy_sha256\") != current_sha:\n            stale.append(path)\n            continue\n", ""),
+    ("N-a commit: stale staging and *.tmp-* not removed", "            os.unlink(p)\n            removed.append(p)\n", "            removed.append(p)\n"),
+    # fix round after the c9e824a delta review: N-a1..N-a4, A4, A6 (run4.py/run5.py)
+    ("N-a1 commit: each record moved right after its own check (not all checked first)",
+     "        moves.append(path)\n", "        os.replace(path, path[:-len('.next')]); moves.append(path)\n"),
+    ("N-a1 commit: unreadable staged record skipped, the others moved",
+     "        rec = _read_staged(path, n)\n", "        try:\n            rec = _read_staged(path, n)\n        except Refused:\n            continue\n"),
+    ("N-a2 commit: record for a missing release removed silently (no audit)",
+     "            orphans.append((path, sha256_file(path)))\n", "            stale.append(path)\n"),
+    ("N-a2 commit: missing releases root read as every release gone",
+     "        if (rid not in (\"\", \".\", \"..\") and os.path.isdir(releases)\n", "        if (rid not in (\"\", \".\", \"..\")\n"),
+    ("N-a2 commit: refusal does not name the staged file",
+     'raise Refused(f"staged record verified/{n} does not pass under the installed policy: {e}; "\n                          "nothing moved") from None', "raise"),
+    ("N-a3 commit: symlinked staged record followed",
+     "        if not stat.S_ISREG(st.st_mode):\n            raise Refused(f\"staged record", "        if False:\n            raise Refused(f\"staged record"),
+    ("N-a4 commit: directory leftover not refused before the moves", "            if stat.S_ISDIR(os.lstat(path).st_mode):", "            if False:"),
+    ("N-a4 commit: cleanup error raised before the audit", "        except OSError as e:\n            errors.append(", "        except ZeroDivisionError as e:\n            errors.append("),
+    ("A4 commit: verified/ not fsynced", "            os.fsync(fd)\n        finally:\n            os.close(fd)\n        audit(state_dir, \"RESTAMP_COMMITTED\"",
+     "            pass\n        finally:\n            os.close(fd)\n        audit(state_dir, \"RESTAMP_COMMITTED\""),
+    ("A6 production-lint: *.tmp-* leftovers not named", '        if ".tmp-" in n:\n            problems.append(', '        if False:\n            problems.append('),
     ("N-a check: no hint at a staged record", '        hint = " - a re-stamped record is staged', '        hint = "" if True else " - a re-stamped record is staged'),
     ("N-a production-lint: staged records not named", '        if n.endswith(".json.next"):\n            problems.append(', '        if False:\n            problems.append('),
     # t0-bootstrap.py (B3/B4 of the review, B1/B5/B7 for completeness)

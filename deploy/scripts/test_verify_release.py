@@ -18,6 +18,7 @@ import io
 import json
 import os
 import platform
+import re
 import stat
 import sys
 import tarfile
@@ -866,7 +867,7 @@ class PolicyChange(unittest.TestCase):
         done = self.commit()
         self.assertEqual([os.path.basename(p) for p in done["moved"]], [COMMIT + ".json.next"])
         self.chk(self.new)
-        self.assertEqual(self.commit(), {"moved": [], "removed": []})  # idempotent
+        self.assertEqual(self.commit(), {"moved": [], "removed": [], "orphaned": []})  # idempotent
         self.chk(self.new)
         self.assertIn("RESTAMP_COMMITTED", open(os.path.join(self.state, "audit.log")).read())
 
@@ -898,6 +899,156 @@ class PolicyChange(unittest.TestCase):
         with self.assertRaisesRegex(V.Refused, "verified in test mode"):
             self.commit()
         self.assertEqual(self.record(), before)
+
+    def second_release(self, rid="b" * 40):
+        """A second installed release (sorted after COMMIT), recorded under the old policy."""
+        root = make_release(self.releases, rid=rid, commit=rid)
+        write_record(self.state, root, rid, policy_sha256=V.sha256_file(self.old))
+        return root
+
+    def staged(self, rid):
+        return V.record_path(self.state, rid) + ".next"
+
+    def audit_events(self):
+        path = os.path.join(self.state, "audit.log")
+        return [json.loads(line) for line in open(path)] if os.path.exists(path) else []
+
+    def test_commit_checks_every_staged_record_before_moving_any(self):
+        # N-a1 (reviewer mutant A1b): the first staged record is valid, the
+        # second fails its check -> the refusal names the second, and the first
+        # is NOT moved (no partial commit caused by a bad record)
+        other = self.second_release()
+        before = self.record()
+        staged = self.restamp([self.root, other])
+        staged[1][1]["release_index"] = 10_000
+        V.write_restamped(staged, self.state)
+        with self.assertRaisesRegex(V.Refused, re.escape(f"verified/{'b' * 40}.json.next") + ".*verified record"):
+            self.commit()
+        self.assertTrue(os.path.exists(self.staged(COMMIT)))
+        self.assertTrue(os.path.exists(self.staged("b" * 40)))
+        self.assertEqual(self.record(), before)
+        self.assertNotIn("RESTAMP_COMMITTED", [e["event"] for e in self.audit_events()])
+
+    def test_commit_refuses_an_unreadable_staged_record_and_moves_nothing(self):
+        # N-a1/N-a4 (reviewer mutant A7): an unreadable record is never skipped
+        other = self.second_release()
+        before = self.record()
+        V.write_restamped(self.restamp([self.root, other]), self.state)
+        for bad in ("{", "[1]"):
+            with open(self.staged("b" * 40), "w") as f:
+                f.write(bad)
+            with self.assertRaisesRegex(V.Refused, re.escape(f"verified/{'b' * 40}.json.next") + " is unreadable",
+                                        msg=bad):
+                self.commit()
+            self.assertTrue(os.path.exists(self.staged(COMMIT)), msg=bad)
+            self.assertEqual(self.record(), before, msg=bad)
+
+    def test_commit_removes_a_staged_record_whose_release_is_gone(self):
+        # N-a2 (reviewer mutant A8): the release was deleted between the crash
+        # and the recovery. Its staged record is never moved in; it is removed
+        # with an audit event that names it and its sha256, and the valid
+        # record of the remaining release is still committed.
+        import hashlib
+        import shutil
+        other = self.second_release()
+        V.write_restamped(self.restamp([self.root, other]), self.state)
+        orphan = self.staged("b" * 40)
+        digest = hashlib.sha256(open(orphan, "rb").read()).hexdigest()
+        shutil.rmtree(other)
+        done = self.commit()
+        self.assertEqual([os.path.basename(p) for p in done["moved"]], [COMMIT + ".json.next"])
+        self.assertEqual([os.path.basename(p) for p in done["orphaned"]], ["b" * 40 + ".json.next"])
+        self.assertFalse(os.path.lexists(orphan))
+        self.assertFalse(os.path.exists(V.record_path(self.state, "b" * 40) + ".next"))
+        self.assertEqual(json.loads(open(V.record_path(self.state, "b" * 40)).read())["policy_sha256"],
+                         V.sha256_file(self.old))  # the orphan's old record is not replaced by the staged one
+        self.chk(self.new)
+        events = self.audit_events()
+        orphaned = [e for e in events if e["event"] == "RESTAMP_ORPHANED"]
+        self.assertEqual([(e["staged"], e["sha256"]) for e in orphaned], [("b" * 40 + ".json.next", digest)])
+        committed = [e for e in events if e["event"] == "RESTAMP_COMMITTED"]
+        self.assertEqual(committed[-1]["orphaned"], ["b" * 40 + ".json.next"])
+        self.assertEqual(committed[-1]["moved"], [COMMIT + ".json.next"])
+        self.assertEqual(self.commit(), {"moved": [], "removed": [], "orphaned": []})
+        # a missing releases directory as a whole is never read as "every release is gone"
+        with open(self.staged(COMMIT), "w") as f:  # staged, bound to the installed policy
+            f.write(self.record())
+        with self.assertRaises(V.Refused):
+            V.commit_restamp(state_dir=self.state, releases=os.path.join(self.d.name, "no-such-dir"),
+                             policy_path=self.new, test=False, check_owner=False)
+        self.assertTrue(os.path.exists(self.staged(COMMIT)))
+
+    def test_commit_refuses_a_symlinked_staged_record(self):
+        # N-a3: the staged record is never opened through a symlink nor moved in as one
+        before = self.record()
+        staged = self.restamp([self.root])
+        elsewhere = os.path.join(self.d.name, "elsewhere.json")
+        with open(elsewhere, "w") as f:
+            json.dump(staged[0][1], f)
+        os.symlink(elsewhere, self.staged(COMMIT))
+        with self.assertRaisesRegex(V.Refused, re.escape(f"verified/{COMMIT}.json.next") + " is not a regular file"):
+            self.commit()
+        self.assertTrue(os.path.islink(self.staged(COMMIT)))
+        self.assertEqual(self.record(), before)
+
+    def test_commit_refuses_a_non_file_leftover_before_moving(self):
+        # N-a4: a leftover that cannot be removed refuses BEFORE anything is moved
+        before = self.record()
+        V.write_restamped(self.restamp([self.root]), self.state)
+        os.mkdir(os.path.join(self.state, "verified", COMMIT + ".json.tmp-dir"))
+        with self.assertRaisesRegex(V.Refused, re.escape(f"verified/{COMMIT}.json.tmp-dir") + " is a directory"):
+            self.commit()
+        self.assertTrue(os.path.exists(self.staged(COMMIT)))
+        self.assertEqual(self.record(), before)
+
+    def test_commit_audits_a_cleanup_error_after_the_moves(self):
+        # N-a4: a removal that fails after the moves is still audited, then refused
+        from unittest import mock
+        V.write_restamped(self.restamp([self.root]), self.state)
+        tmp = os.path.join(self.state, "verified", COMMIT + ".json.tmp-abcd")
+        open(tmp, "w").close()
+        real_unlink = os.unlink
+
+        def unlink(p, *a, **k):
+            if p == tmp:
+                raise PermissionError(13, "Permission denied")
+            return real_unlink(p, *a, **k)
+        with mock.patch.object(V.os, "unlink", unlink):
+            with self.assertRaisesRegex(V.Refused, "could not be removed.*tmp-abcd"):
+                self.commit()
+        self.chk(self.new)  # the record was moved in
+        committed = [e for e in self.audit_events() if e["event"] == "RESTAMP_COMMITTED"]
+        self.assertEqual(len(committed), 1)
+        self.assertEqual(committed[0]["moved"], [COMMIT + ".json.next"])
+        self.assertIn("tmp-abcd", committed[0]["cleanup_errors"][0])
+
+    def test_commit_fsyncs_the_verified_directory(self):
+        # A4: the directory entry changes are made durable before the audit
+        from unittest import mock
+        V.write_restamped(self.restamp([self.root]), self.state)
+        verified = os.stat(os.path.join(self.state, "verified"))
+        synced = []
+        real_fsync = os.fsync
+
+        def fsync(fd):
+            st = os.fstat(fd)
+            synced.append((st.st_dev, st.st_ino) == (verified.st_dev, verified.st_ino))
+            return real_fsync(fd)
+        with mock.patch.object(V.os, "fsync", fsync):
+            self.commit()
+        self.assertIn(True, synced)
+
+    def test_production_lint_names_write_leftovers(self):
+        # A6: a *.tmp-* leftover is named as such, not as an unreadable record
+        saved = V.STATE_DIR, V.POLICY_PATH
+        V.STATE_DIR, V.POLICY_PATH = self.state, self.old
+        try:
+            open(os.path.join(self.state, "verified", COMMIT + ".json.tmp-abcd"), "w").close()
+            lint = [p for p in V.production_lint() if "tmp-abcd" in p]
+            self.assertEqual(len(lint), 1)
+            self.assertIn("leftover of an interrupted write", lint[0])
+        finally:
+            V.STATE_DIR, V.POLICY_PATH = saved
 
     def test_reverify_refuses_a_changed_directory(self):
         before = self.record()

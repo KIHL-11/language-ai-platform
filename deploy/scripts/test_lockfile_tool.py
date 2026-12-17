@@ -97,6 +97,24 @@ class LockfileToolTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             T.parse(self.write("c", OPTS + "fastapi==1.0\n"))
 
+    def test_duplicate_entry_is_refused(self):
+        # L5: a second entry for a package must not silently replace the first
+        # (nor merge its hashes); also when the spellings differ (L6)
+        for dup in ("fastapi==1.0", "FastAPI==1.0", "fastapi==9.9"):
+            with self.assertRaisesRegex(SystemExit, "fastapi listed twice", msg=dup):
+                T.parse(self.write("c", CORE + f"{dup} \\\n    --hash={H('7')}\n"))
+
+    def test_names_are_normalised(self):
+        # L6: case and "_" spellings name the same package in both locks
+        full = FULL.replace("fastapi==1.0", "FastAPI==1.0")
+        core = CORE.replace("packaging==26.0", "Packaging==26.0")
+        entries, _ = T.parse(self.write("f", full))
+        self.assertIn("fastapi", entries)
+        rc, out = self.run_main("subset", self.write("f", full), self.write("c", core))
+        self.assertEqual(rc, 0, out)
+        entries, _ = T.parse(self.write("u", OPTS + f"typing_extensions==4.0 \\\n    --hash={H('1')}\n"))
+        self.assertEqual(list(entries), ["typing-extensions"])
+
     def test_test_overlay_is_the_pytest_closure_minus_core(self):
         rc, out = self.run_main("test-overlay", self.write("f", FULL), self.write("c", CORE))
         self.assertEqual(rc, 0)
