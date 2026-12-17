@@ -205,3 +205,11 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 新 U-1 MINOR：`check-uv-pins.py` 在矩阵某项缺少 `uv_sha256` 时仍通过，该项会无校验安装 uv（setup-uv 收到空 checksum 时静默跳过）。另有若干检查器盲点 NIT（当前均不存在）；`--production-lint` 未提示隔离目录中的文件（NIT）。
 - 测试缺口：`check_owner=True` 分支（C1、C8 存活；复审员 ownerprobe.py 可杀 C1）；`*.yaml` 未测。
 - 计数：91 OK；103/103；11 OK；8 OK；run/run2/run3 46/48、20/20、10/10；run5b/run6b 22/24、15/16；run8 10/14；CI 34/34；VM ×4 150/0。
+
+## #106 U-1 修复轮 @b5c7e2c（2026-12-17）— 待增量复审
+
+- Owner 批准。提交 `97fc34d`、`b1a6170`、`b5c7e2c6ff0bed2f564b59bfca5eff8c6109f551`（TREE `45755d9a34a2a06b6c054ae69aac3863aa5d8b2b`），均 verified（协调者复核）。CI 34/34；lockfile 未变。
+- U-1：检查器要求每个矩阵项都设置非空且与架构匹配的校验和；发布工作流在 setup-uv 前加 `test -n` + 64 位十六进制校验；另修 owner 大小写、flow-mapping、composite action、run 步骤中安装 uv 等盲点。
+- 测试：属主/权限（C1、C8）、隔离目录 0700（C9）、`.yaml`（U1）均有单元测试；`--production-lint` 提示隔离目录中的文件（不影响退出码）。
+- 计数：94 OK；121/121；uv-pins 13 OK；lockfile 11 OK；复审员 run8b 14/14，uvprobe 5 个旧绕过均被拒。
+- 增量复审 7851545..b5c7e2c 进行中。
