@@ -123,3 +123,12 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - R-1（tag ruleset、workflow/deploy 必需审查、SEC-07 作业设为必需）仍需 Owner 决定，阻塞任何真实激活。
 - 报告：`reviews/REVIEW-106-delta-448c8b9.md`。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN。
 - 下一步：Lane A 修复 D-1 并补 N5/N7/N20 测试 → 增量复审 → Lane A2。
+
+## #106 D-1 修复与增量复审 @38c440c — APPROVE-WITH-NITS（代码）（2026-12-17）
+
+- 修复提交 `38c440c8b72b0cc87fbcfd0f5d6ebb20d7fa4e7c`（TREE `02b69227315b692077386e6617898c2998dcd64f`，父 448c8b9），签名 verified（协调者复核）。CI 25/26，Release + deployment 两架构 144/0；Lockfiles 为 A2 预期失败。
+- 测试：73 OK；mutation-sec07 74/74；复审员 run.py 46/48（2 等价）、run2.py 20/20、新 run3.py 5/10。
+- D-1 RESOLVED（`reverify` / `restamp`，均 fail-closed，不能洗白测试记录或降级）；N5/N7/N20 RESOLVED。
+- 新：N-a MINOR —— 策略替换与 `.next` 移动之间崩溃时回到 D-1 状态，恢复步骤未文档化；残留 `.json.next` 使 production-lint 报误导性错误；移动循环非整体原子。N-b NIT —— VM 上 previous == current。N-c MINOR —— 测试缺口 P1（restamp 保持 test_mode）、P3、P9；P4/P5 NIT。
+- R-1 仍需 Owner 决定；延期项不变。报告：`reviews/REVIEW-106-delta-38c440c.md`。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN。
+- 下一步：Lane A 补 N-a/N-c，随后在同一分支开始 Lane A2，二者完成后一次增量复审。
