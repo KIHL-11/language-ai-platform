@@ -84,6 +84,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      # setup-uv skips verification when `checksum` is empty, so a matrix
+      # entry without uv_sha256 must stop the build here (check-uv-pins.py
+      # refuses that statically as well).
+      - name: The uv archive checksum for this matrix entry is set
+        env:
+          UV_SHA256: ${{ matrix.uv_sha256 }}
+        run: |
+          test -n "$UV_SHA256" || { echo "::error::matrix.uv_sha256 is empty for this matrix entry"; exit 1; }
+          echo "$UV_SHA256" | grep -Eqx '[0-9a-f]{64}' || { echo "::error::matrix.uv_sha256 is not a sha256 hex digest"; exit 1; }
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.13.17'   # = UV_EXPECTED in deploy/scripts/compile-locks.sh (checked by deploy-validate.yml)
