@@ -132,3 +132,11 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 新：N-a MINOR —— 策略替换与 `.next` 移动之间崩溃时回到 D-1 状态，恢复步骤未文档化；残留 `.json.next` 使 production-lint 报误导性错误；移动循环非整体原子。N-b NIT —— VM 上 previous == current。N-c MINOR —— 测试缺口 P1（restamp 保持 test_mode）、P3、P9；P4/P5 NIT。
 - R-1 仍需 Owner 决定；延期项不变。报告：`reviews/REVIEW-106-delta-38c440c.md`。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN。
 - 下一步：Lane A 补 N-a/N-c，随后在同一分支开始 Lane A2，二者完成后一次增量复审。
+
+## #106 第三轮修复 @a605cbf（2026-12-17）— 待增量复审
+
+- 提交 `a33c5ad`、`302f608`、`a605cbfeada1e4c786020daa7c7651fbe5379dfa`（TREE `1a638fbceca41a1b3ece56aeec7a1a5a0ea3aa78`），均 verified（协调者复核）。CI 25/26；Release + deployment 两架构 150/0；Lockfiles 为 A2 预期失败。
+- N-a：新增 `commit-restamp` / `lap-install-host --finish-restamp`（幂等，只移动在已安装策略下通过完整检查的 `.next`），README 崩溃恢复步骤；production-lint 报告残留文件。N-c：P1/P3/P4/P5/P9 测试。N-b：VM 上 previous 为不同版本（`-older`）。
+- 测试：78 OK（3.11/3.12/3.13）；mutation-sec07 84/84；复审员 run.py 46/48、run2.py 20/20、run3.py 9/10（P4 因锚点改变不适用，改锚后被杀）。
+- 未验证：正式 main/`v*` 路径；真实断电崩溃。
+- Lane A2 已在同一分支启动（基于 a605cbf）。完成后对 `38c440c..A2 HEAD` 做一次增量复审。
