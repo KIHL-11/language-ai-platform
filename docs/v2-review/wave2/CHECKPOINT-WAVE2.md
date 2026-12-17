@@ -213,3 +213,11 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 测试：属主/权限（C1、C8）、隔离目录 0700（C9）、`.yaml`（U1）均有单元测试；`--production-lint` 提示隔离目录中的文件（不影响退出码）。
 - 计数：94 OK；121/121；uv-pins 13 OK；lockfile 11 OK；复审员 run8b 14/14，uvprobe 5 个旧绕过均被拒。
 - 增量复审 7851545..b5c7e2c 进行中。
+
+## 增量复审 7851545..b5c7e2c — APPROVE-WITH-NITS（2026-12-17）
+
+- 报告：`reviews/REVIEW-106-delta-b5c7e2c.md`。0 BLOCKER / 0 MAJOR / 0 MINOR。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN；R-1 仍阻塞真实激活。
+- RESOLVED：U-1（每个 include 项必须设置匹配架构的校验和；release-build 运行时守卫是签名构建的真正保护）；C1/C8/C9/U1 测试缺口（复审员 F1 证明模拟 fstat 的测试确实覆盖属主逻辑）；隔离目录 lint 提示；先前检查器 NIT。
+- 新 NIT：U-3 检查器漏看矩阵轴（`arch: [..]` + 仅部分 include 时某组合为空校验和；release-build 守卫在运行时拦截）；U-4 若干仍能通过的 uv 安装写法（当前仓库均不存在）；U-5 两个 fail-closed 误报。
+- 计数：94 OK；121/121；13 OK；11 OK；所有复审员脚本结果不变或全杀；新 14 变异 14/14；CI 34/34；VM ×4 150/0。
+- 状态：#106 代码层面剩余仅 NIT；SEC-07 剩余工作为 Owner 决定（R-1、生产 CORE 构建方式、A2-1）与 Codex 复审，以及正式 main/`v*` 证明路径的首次验证。
