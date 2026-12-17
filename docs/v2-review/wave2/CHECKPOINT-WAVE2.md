@@ -167,3 +167,13 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
   - A2-3 NIT（文档两处不准确）；A2-1/A2-4/A2-5/A2-6 NOTE（主机无法锁定期望配置；CORE 未在 systemd/Caddy/PG 下运行，生产前应补；core-runtime-acceptance.yml paths 缺口）。
 - 计数：78 OK；84/84；run.py 46/48、run2.py 20/20、run3.py 10/10；新变异 11/18（存活为测试缺口或等价）；lockfile 工具 8 OK；CI 30/30；VM 150/0 双架构；CORE 1199/0/9/16，FULL 1215/9。
 - 待 Owner：生产 CORE 构建方式审核；R-1；是否进行下一轮修复（锁定 uv 并禁用缓存、setuptools 构建隔离、N-a1/N-a2 测试、CORE systemd 运行）。
+
+## #106 修复轮 @59056b9（2026-12-17）— 待增量复审
+
+- Owner 批准后启动。提交 `d88e6ec`、`067267c`、`02e4b5d`、`bb96c11`、`59056b993ab1c53249a5d4e610124ce2a11edb6e`（TREE `7b8dad4b65ecf68eda64c59f0ea1a3610bce890a`），均 verified（协调者复核）。CI 34/34 success。
+- A2-2：uv 固定 0.13.17 且签名作业不用缓存（协调者已核对工作流）；pip 26.3.1 / setuptools 84.2.1 哈希锁定（新 `build-tools.lock.txt`）；eng-to-ipa 无构建隔离、哈希校验地构建一次，4 次构建得到同一 wheel；安装环境密封。运行时 FULL/CORE lock 未变（协调者已核对 diff 只新增两个 build-tools 文件）。冷缓存失败根因：`--copies` venv 下 uv 用 base python 3.13 构建 sdist。
+- N-a1..N-a4：先检查全部再移动；错误指明文件；孤立 `.next` 审计 RESTAMP_ORPHANED 后移除，绝不移入；拒绝符号链接与目录残留；清理错误入审计。
+- A2-4：CORE 在 systemd + Caddy + PG 下 150/0（双架构），健康检查在已验证的 root 所有目录运行。A2-6：core-runtime-acceptance paths 已补。A2-3：文档修正，仍标注待审核、不等同 A4。
+- 计数：86 OK；mutation-sec07 94/94；lockfile 工具 11 OK；复审员 run.py 46/48、run2 20/20、run3 10/10、run4 重定位 + 新增 24/24。
+- 残余：uv 下载只锁版本未锁校验和；ensurepip 的 pip 24.0 仍用于引导工具 venv。A2-1、R-1 延期（Owner）。
+- 增量复审 c9e824a..59056b9 进行中。
