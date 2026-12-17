@@ -23,6 +23,15 @@
 set -euo pipefail
 repo="$(git rev-parse --show-toplevel)"
 UV_EXPECTED=0.13.17
+# sha256 of the uv $UV_EXPECTED release archives that astral-sh/setup-uv
+# downloads (its `checksum` input; deploy/scripts/check-uv-pins.py requires
+# them in every setup-uv step). Source: the release's published checksums,
+# https://github.com/astral-sh/uv/releases/download/0.13.17/<asset>.sha256 and
+# .../sha256.sum (both agree), re-computed over the downloaded archives.
+# shellcheck disable=SC2034  # read by check-uv-pins.py, not by this script
+UV_SHA256_X86_64=aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c   # uv-x86_64-unknown-linux-gnu.tar.gz
+# shellcheck disable=SC2034
+UV_SHA256_AARCH64=2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4  # uv-aarch64-unknown-linux-gnu.tar.gz
 have="$(uv --version | awk '{print $2}')"
 [ "$have" = "$UV_EXPECTED" ] || echo "warning: uv $have, the lockfiles are generated with uv $UV_EXPECTED" >&2
 common=(--python-version 3.12

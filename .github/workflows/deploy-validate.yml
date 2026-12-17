@@ -8,7 +8,8 @@ name: Deployment validation (isolated, no AWS)
 #    linux-<arch>.core.lock.txt (CORE) and build-tools.lock.txt (release build
 #    tools) are current, regenerated with a cold uv cache by the pinned uv, and
 #    each CORE lock is a subset of the FULL lock (same versions and hashes);
-#    every setup-uv in the workflows pins the same uv version;
+#    every setup-uv in the workflows pins the same uv version and its archive
+#    sha256 (deploy/scripts/check-uv-pins.py);
 #  - release trust (SEC-07): verifier unit tests, mutation tests and a
 #    reproduction of the pre-SEC-07 behaviour (no root, no network);
 #  - the release is built and attested by release-build.yml (the formal signer
@@ -92,25 +93,12 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.13.17'   # the resolver the committed locks were generated with (compile-locks.sh)
+          checksum: 'aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c'   # uv-x86_64-unknown-linux-gnu.tar.gz
           enable-cache: false
-      - name: Every setup-uv pins the uv version the locks are compiled with
+      - name: Every setup-uv pins the uv version and its archive checksum (compile-locks.sh)
         run: |
-          python3 - <<'PY'
-          import glob, re, sys
-          want = re.search(r"^UV_EXPECTED=(\S+)$", open("deploy/scripts/compile-locks.sh").read(), re.M).group(1)
-          bad = []
-          for f in sorted(glob.glob(".github/workflows/*.yml")):
-              lines = open(f).read().splitlines()
-              for i, line in enumerate(lines):
-                  if re.match(r"\s*(-\s*)?uses:\s*astral-sh/setup-uv@", line):
-                      block = "\n".join(lines[i + 1:i + 5])
-                      m = re.search(r"version:\s*'([^']+)'", block)
-                      print(f"{f}:{i + 1}: setup-uv version {m.group(1) if m else None}")
-                      if not m or m.group(1) != want:
-                          bad.append(f"{f}:{i + 1}")
-          print(f"UV_EXPECTED={want}; unpinned or different: {bad}")
-          sys.exit(1 if bad else 0)
-          PY
+          python3 deploy/scripts/test_check_uv_pins.py -v
+          python3 deploy/scripts/check-uv-pins.py
           test "$(uv --version | awk '{print $2}')" = "$(sed -n 's/^UV_EXPECTED=//p' deploy/scripts/compile-locks.sh)"
       - name: Lockfile tool unit tests (subset, split, test overlay, comments-only)
         run: python3 deploy/scripts/test_lockfile_tool.py -v

@@ -15,7 +15,7 @@ name: Release build (attested)
 # verify --bundle). It does
 # not create a GitHub Release and deploys nothing.
 # Build tools (A2-2): uv is pinned (setup-uv "version", the resolver the locks
-# were compiled with), with NO Actions cache (enable-cache: false, UV_NO_CACHE)
+# were compiled with, and "checksum", the sha256 of its release archive), with NO Actions cache (enable-cache: false, UV_NO_CACHE)
 # so nothing a cache entry holds can reach the attested build; pip and the
 # setuptools build backend are hash-pinned (deploy/requirements/
 # build-tools.lock.txt) and the one sdist-only package is built from its
@@ -51,18 +51,22 @@ jobs:
             runner: ubuntu-24.04
             profile: full
             artifact: release-x86_64
+            uv_sha256: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c  # uv-x86_64-unknown-linux-gnu.tar.gz (compile-locks.sh)
           - arch: aarch64
             runner: ubuntu-24.04-arm
             profile: full
             artifact: release-aarch64
+            uv_sha256: 2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4  # uv-aarch64-unknown-linux-gnu.tar.gz (compile-locks.sh)
           - arch: x86_64
             runner: ubuntu-24.04
             profile: core
             artifact: release-x86_64-core
+            uv_sha256: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c  # uv-x86_64-unknown-linux-gnu.tar.gz (compile-locks.sh)
           - arch: aarch64
             runner: ubuntu-24.04-arm
             profile: core
             artifact: release-aarch64-core
+            uv_sha256: 2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4  # uv-aarch64-unknown-linux-gnu.tar.gz (compile-locks.sh)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -83,6 +87,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.13.17'   # = UV_EXPECTED in deploy/scripts/compile-locks.sh (checked by deploy-validate.yml)
+          checksum: ${{ matrix.uv_sha256 }}  # the archive is verified before uv runs (published release checksum)
           enable-cache: false  # every build starts cold: no cached wheel or sdist build can enter the release
       - name: Build tool versions (uv pinned, no cache)
         run: |
