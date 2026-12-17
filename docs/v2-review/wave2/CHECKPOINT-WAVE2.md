@@ -90,3 +90,15 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 复审员自己的变异测试：24 个中杀死 23 个。存活的 M16 近似等价（只是把 503 换成 429），属于 #120 的测试范围。
 - 复审员本地复现：全量 1270/0/9/0；core 1254/0/9/0/16；去掉 ffmpeg 后 core 结果相同；两个 audit 均通过。
 - #122 保持 Draft。合并需要 Codex 复审和 Owner 授权。
+
+## Lane A (#106 / SEC-07) — 实现完成，待独立复审（2026-12-17）
+
+- BASE main `69f5fd4`；合并提交 `32a7e20`；HEAD `d9ad2c4c4e30283c71658434a5acb87664fcdafd`，TREE `0f9fe761c857476fe594316a2c65c6305820b526`。
+- `32a7e20..d9ad2c4` 共 10 个提交，GitHub `verification.verified=true` 全部为真（协调者已复核）。
+- CI @d9ad2c4：25/26 success；5 个必需检查、5 个浏览器项目、Release build + attest 与 Release + deployment（x86_64、aarch64）、SEC-07 trust unit + mutation 全部 success。
+- 唯一 FAILURE：Lockfiles are current —— 作者称仅为 main 拆分 requirements 后的 `# via` 注释漂移，无 pin/hash 变化；属 A2 范围，待复审员从日志确认。
+- 作者证据：test_verify_release 41 OK；mutation-sec07 25/25 killed；reproduce-sec07 REPRODUCED/FIXED；VM 变异（无校验、无回滚复验、root preflight）两架构均被检出。
+- 修复的真实缺陷：RELEASE.json/release_index 未绑定到已验证记录（可提升 release_index 绕过降级门）；bundle 后缀 `.tar.gz` 被 gh 拒绝导致 install 全失败（35dfd05）；t0-bootstrap 现拒绝 harness 变体与非正式策略。
+- Ruleset（只读）：仅 `main-protection-phase1`；无 tag ruleset、无 workflow 路径保护 —— 任何有写权限者可推 `v*` tag 指向修改过的 release-build.yml。建议新增 `v*` tag ruleset 与 workflow/deploy 必需审查；修改 Ruleset 需 Owner 决定。
+- NOT VERIFIED：正式策略正向路径（main 或 `v*` 运行）；真实主机/AWS 部署；离线验证仅在 CI VM `unshare -n` 下证明。
+- SEC-07 保持 OPEN；独立复审进行中（绑定 d9ad2c4）。之后在同一分支启动 Lane A2。
