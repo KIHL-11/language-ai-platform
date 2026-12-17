@@ -407,7 +407,12 @@ cp -p "$work/pyc.bak" "$pyc"
 pycache="$(dirname "$psy")/__pycache__"; made_pycache=0
 [ -d "$pycache" ] || { mkdir "$pycache"; made_pycache=1; }
 planted="$pycache/lap_planted.cpython-312.pyc"; touch "$planted"
-check "planted, unlisted bytecode in the venv is refused" bash -c "'$V' check '$rel' 2>&1 | grep -q unlisted"
+planted_refused() {
+  local out rc=0; out="$("$V" check "$rel" 2>&1)" || rc=$?
+  printf 'planted %s (exists: %s): rc=%s %s\n' "$planted" "$([ -e "$planted" ] && echo yes || echo no)" "$rc" "$out" \
+    | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
+  [ "$rc" != 0 ] && grep -q unlisted <<<"$out"; }
+check "planted, unlisted bytecode in the venv is refused" planted_refused
 rm -f "$planted"; [ "$made_pycache" = 0 ] || rmdir "$pycache"
 check "the release verifies again once restored" "$V" check "$rel"
 check "harness variant 'broken' (signed) verified and installed" install_ok "$(variant_tgz broken)" "$sha-broken"
