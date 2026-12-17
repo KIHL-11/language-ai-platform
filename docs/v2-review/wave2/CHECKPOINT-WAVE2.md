@@ -187,3 +187,13 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 新 NIT：N-a5 —— RESTAMP_ORPHANED 只保留 sha256，孤立记录不可恢复；若 releases 根目录存在但为空，`commit-restamp` 会删除所有暂存记录（含 current/previous）并以 0 退出。N-a6 —— 暂存记录按路径读三次、无 O_NONBLOCK（仅 root，可视为加固）。uv 版本检查只匹配 `*.yml` 与单引号写法。
 - 计数：86 OK；94/94；11 OK；run.py 46/48、run2 20/20、run3 10/10、run5 24/24、run6 13/16（B1/B7 等价，B4 未测但代码正确）；CI 34/34；4 个 systemd 作业 150/0。
 - 建议下一步：uv checksum 锁定；N-a5（隔离孤立记录，或绝不把 current/previous 判为孤立）；N-a6；B4 测试。
+
+## #106 小修复轮 @7851545（2026-12-17）— 待增量复审
+
+- Owner 批准。提交 `5effede`、`1f74ff8`、`7851545e17ec3791bdd5be60288f664b1fd58f13`（TREE `06134bb0dc3aea722421c510e8ebfccb3ea0b404`），均 verified（协调者复核）。CI 34/34。
+- uv 校验和：每个 setup-uv 按架构锁定 sha256；协调者从官方 release `.sha256` 文件独立核对一致（x86_64 `aed32e5d…`，aarch64 `2eefc2d3…`）。新 `check-uv-pins.py`（8 测试）要求版本 + 校验和，支持 `.yml/.yaml` 与任意引号。
+- N-a5：孤立记录隔离到 `<state>/quarantine/`（0700/0600）并审计，不再删除；current/previous 指向缺失或失效时拒绝；全部为孤立（含空根目录）时拒绝，不再以 0 退出；README 恢复步骤。
+- N-a6：暂存记录单 fd 读取（O_NOFOLLOW|O_NONBLOCK），检查与写入同一字节；FIFO 测试。
+- 计数：91 OK；103/103；lockfile 11 OK；uv-pins 8 OK；复审员脚本 46/48、20/20、10/10，重定位副本 22/24、15/16（存活声称等价）。
+- 未验证：`check_owner=True` 分支的单元测试；setup-uv 拒绝错误 checksum 的负面 CI 运行。
+- 增量复审 59056b9..7851545 进行中。
