@@ -23,9 +23,11 @@ name: Deployment validation (isolated, no AWS)
 #    CORE tarball through the SEC-07 verifier (deploy/scripts/validate-core-release.sh),
 #    the CORE backend suite with the CORE release venv (marker-based
 #    deselection, reconciled by .github/scripts/audit_core_selection.py), and a
-#    start + /api/health check of the CORE release. The systemd + Caddy
-#    deployment itself is validated once, with the FULL release (same units and
-#    T0 tools for both profiles).
+#    complete systemd + Caddy + PostgreSQL deployment of the CORE tarball
+#    (validate-deployment.sh systemd, "Release + deployment (<arch>, core)",
+#    A2-4): the same units and T0 tools, now with the CORE venv (interpreter
+#    symlink under the unit sandbox, lap-preflight/lap-migrate/lap-healthcheck
+#    --full from the verified, root-owned release).
 on:
   pull_request:
     branches: [main]
@@ -160,7 +162,13 @@ jobs:
       attestations: write
 
   release:
-    name: Release + deployment (${{ matrix.arch }})
+    # Per architecture and profile. FULL: everything below. CORE (A2-4): the
+    # same systemd + Caddy + PostgreSQL deployment (validate-deployment.sh
+    # systemd, with the CORE tarball and its own signed harness variants); the
+    # heavy ML imports, the FULL backend suite and the media volume script are
+    # FULL-only (the CORE suite runs in core-release, the media script does not
+    # depend on the release content).
+    name: Release + deployment (${{ matrix.arch }}${{ matrix.profile == 'core' && ', core' || '' }})
     needs: build
     strategy:
       fail-fast: false
@@ -168,8 +176,24 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-24.04
+            profile: full
+            artifact: release-x86_64
+            suffix: ''
           - arch: aarch64
             runner: ubuntu-24.04-arm
+            profile: full
+            artifact: release-aarch64
+            suffix: ''
+          - arch: x86_64
+            runner: ubuntu-24.04
+            profile: core
+            artifact: release-x86_64-core
+            suffix: '-core'
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            profile: core
+            artifact: release-aarch64-core
+            suffix: '-core'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     permissions:
@@ -183,7 +207,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: release-${{ matrix.arch }}
+          name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/dist
       - name: Host packages (PostgreSQL 16, Caddy, Python 3.12 venv)
         run: |
@@ -195,11 +219,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tarball=$(ls "$RUNNER_TEMP"/dist/language-ai-*-${{ matrix.arch }}.tar.gz)
+          tarball=$(ls "$RUNNER_TEMP"/dist/language-ai-*-${{ matrix.arch }}${{ matrix.suffix }}.tar.gz)
           sha=$(basename "$tarball" | sed -E 's/^language-ai-([0-9a-f]{40})-.*/\1/')
           test "$sha" = "$GITHUB_SHA"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
           echo "RELEASE_DIR=/opt/language-ai/releases/$sha" >> "$GITHUB_ENV"
+          (cd "$RUNNER_TEMP/dist" && sha256sum -c "$(basename "$tarball").sha256")
+          tar -xzOf "$tarball" "$sha/deploy/PROFILE" | tee "$RUNNER_TEMP/profile"
+          test "$(cat "$RUNNER_TEMP/profile")" = "${{ matrix.profile }}"
           gh --version | head -1
           # HARNESS: this run's ref (refs/pull/<n>/merge). The formal policy
           # (refs/heads/main, refs/tags/v*) is exercised in validate-deployment.sh.
@@ -226,10 +253,12 @@ jobs:
         with:
           subject-path: ${{ env.TARBALL }}
       - name: Unpack the attested release for the import and suite steps (runner user)
+        if: matrix.profile == 'full'
         run: |
           sudo install -d -m 0755 -o "$USER" /opt/language-ai /opt/language-ai/releases
           tar -xzf "$TARBALL" -C /opt/language-ai/releases
       - name: Heavy ML stack imports on ${{ matrix.arch }}
+        if: matrix.profile == 'full'
         run: |
           "$RELEASE_DIR/venv/bin/python" - <<'PY'
           import platform, resource, importlib
@@ -251,6 +280,7 @@ jobs:
             -c "CREATE ROLE language_ai_test LOGIN SUPERUSER PASSWORD 'language_ai_test'" \
             -c "CREATE DATABASE language_ai_test OWNER language_ai_test"
       - name: Full backend suite with the release venv on ${{ matrix.arch }}
+        if: matrix.profile == 'full'
         env:
           AI_MODE: mock
           PYTHONPATH: backend
@@ -263,8 +293,9 @@ jobs:
           "$RELEASE_DIR/venv/bin/python" -m pytest -q -rs -p no:cacheprovider backend/tests --junitxml "$RUNNER_TEMP/junit.xml"
           python3 .github/scripts/audit_skips.py "$RUNNER_TEMP/junit.xml"
       - name: Media volume provisioning and identity checks (DEP-03, loop devices)
+        if: matrix.profile == 'full'
         run: sudo setsid --wait timeout --kill-after=30 300 bash deploy/scripts/test-media-volume.sh
-      - name: Deploy and validate with real systemd units (throwaway VM)
+      - name: Deploy and validate the ${{ matrix.profile }} release with real systemd units (throwaway VM)
         env:
           VALIDATE_PG_SUPERUSER_URL: postgresql://validate_su:validate_su@127.0.0.1:5432/validate_su
           VALIDATE_LOG_DIR: ${{ runner.temp }}/validate-logs
@@ -288,9 +319,11 @@ jobs:
           sudo cat "$RUNNER_TEMP/validate-logs/sec07.log" 2>/dev/null || true
 
   core-release:
-    # V2-R1 step 7: the CORE profile release on both architectures. Smallest
-    # coverage that still exercises every CORE-specific input: the attested
-    # CORE tarball, the real T0 verifier on it, its venv (suite + start).
+    # V2-R1 step 7: the CORE profile release on both architectures: the attested
+    # CORE tarball, the real T0 verifier on it, and the CORE backend suite with
+    # the venv of that verified, root-owned release. Start + /api/health of the
+    # CORE release runs under systemd from /opt/language-ai/current in
+    # "Release + deployment (<arch>, core)" (A2-4), not from a writable copy.
     name: CORE release (${{ matrix.arch }})
     needs: build
     strategy:
@@ -403,30 +436,3 @@ jobs:
           "$py" .github/scripts/audit_core_selection.py "$RUNNER_TEMP/core-junit.xml" backend/tests
       - name: The suite left the verified CORE release unchanged (read-only, bytecode already present)
         run: sudo LAP_TEST_MODE=1 /usr/local/sbin/lap-verify-release check "$RELEASE_DIR"
-      - name: Start the CORE release and wait for /api/health on ${{ matrix.arch }}
-        env:
-          AI_MODE: mock
-        run: |
-          # A writable copy: the backend writes backend/storage and backend/media
-          # at import time (on a host they are bind mounts, language-ai.service).
-          run="$RUNNER_TEMP/core-run"; mkdir -p "$run"
-          tar -xzf "$TARBALL" -C "$run"
-          app="$run/$(basename "$RELEASE_DIR")"
-          cd "$app/backend"
-          start=$(date +%s.%N)
-          "$app/venv/bin/python" -m uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1 > "$RUNNER_TEMP/uvicorn.log" 2>&1 &
-          pid=$!
-          code=000
-          for i in $(seq 1 600); do
-            code=$(curl -s -o "$RUNNER_TEMP/health.json" -w '%{http_code}' http://127.0.0.1:8000/api/health || true)
-            [ "$code" = 200 ] && break
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 0.05
-          done
-          end=$(date +%s.%N)
-          echo "first /api/health 200 after $(python3 -c "print(round($end - $start, 2))") s (runner, warm cache, informational)"
-          head -c 600 "$RUNNER_TEMP/health.json"; echo
-          grep VmRSS "/proc/$pid/status" || true
-          kill "$pid"; wait "$pid" 2>/dev/null || true
-          tail -20 "$RUNNER_TEMP/uvicorn.log"
-          test "$code" = 200

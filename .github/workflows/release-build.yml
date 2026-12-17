@@ -101,7 +101,9 @@ jobs:
           bash deploy/scripts/build-release.sh HEAD "$RUNNER_TEMP/dist"
           echo "RELEASE_DIR=/opt/language-ai/releases/$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: SEC-07 harness variants (pull requests only, never main or tags)
-        if: inputs.harness_variants && github.event_name == 'pull_request' && matrix.profile == 'full'
+        # for both profiles: deploy-validate.yml runs validate-deployment.sh
+        # systemd with the FULL and with the CORE tarball (A2-4)
+        if: inputs.harness_variants && github.event_name == 'pull_request'
         run: bash deploy/scripts/make-harness-variants.sh "$RELEASE_DIR" "$RUNNER_TEMP/dist/harness" "$GITHUB_REF"
       - name: Attest build provenance
         id: attest
