@@ -177,3 +177,13 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 计数：86 OK；mutation-sec07 94/94；lockfile 工具 11 OK；复审员 run.py 46/48、run2 20/20、run3 10/10、run4 重定位 + 新增 24/24。
 - 残余：uv 下载只锁版本未锁校验和；ensurepip 的 pip 24.0 仍用于引导工具 venv。A2-1、R-1 延期（Owner）。
 - 增量复审 c9e824a..59056b9 进行中。
+
+## 增量复审 c9e824a..59056b9 — APPROVE-WITH-NITS（2026-12-17）
+
+- 报告：`reviews/REVIEW-106-delta-59056b9.md`。0 BLOCKER / 0 MAJOR。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN；R-1 仍阻塞真实激活。
+- RESOLVED：N-a1..N-a4、A2-2、A2-3、A2-4、A2-6。A2-1 延期（Owner）。
+- 复审员独立核对：build-tools 哈希与 PyPI 一致；本地以合并提交的 SOURCE_DATE_EPOCH 复现 eng-to-ipa wheel sha256（按提交可复现）；split 不改 pin/hash；CORE systemd 作业确实使用 CORE tarball（证明主体 0194ac16… / a22f8420…），SEC-07 负面用例全部针对 CORE 运行，150/0 双架构。
+- 残余 MINOR：uv 二进制只锁版本，未校验 checksum。
+- 新 NIT：N-a5 —— RESTAMP_ORPHANED 只保留 sha256，孤立记录不可恢复；若 releases 根目录存在但为空，`commit-restamp` 会删除所有暂存记录（含 current/previous）并以 0 退出。N-a6 —— 暂存记录按路径读三次、无 O_NONBLOCK（仅 root，可视为加固）。uv 版本检查只匹配 `*.yml` 与单引号写法。
+- 计数：86 OK；94/94；11 OK；run.py 46/48、run2 20/20、run3 10/10、run5 24/24、run6 13/16（B1/B7 等价，B4 未测但代码正确）；CI 34/34；4 个 systemd 作业 150/0。
+- 建议下一步：uv checksum 锁定；N-a5（隔离孤立记录，或绝不把 current/previous 判为孤立）；N-a6；B4 测试。
