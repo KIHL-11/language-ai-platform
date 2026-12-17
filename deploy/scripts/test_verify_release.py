@@ -796,6 +796,11 @@ class PolicyChange(unittest.TestCase):
             for full in (True, False):
                 with self.assertRaisesRegex(V.Refused, "another trust policy", msg=f"test={test} full={full}"):
                     self.chk(self.new, test=test, full=full)
+        for test in (False, True):  # P4: a record without policy_sha256 is refused too
+            write_record(self.state, self.root, COMMIT, policy_sha256=None)
+            with self.assertRaises(V.Refused, msg=f"test={test}"):
+                self.chk(self.old, test=test)
+        write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old))
         with self.assertRaisesRegex(V.Refused, "already exists"):  # install cannot re-verify
             V.safe_unpack(self.tgz, self.releases, commit=COMMIT, test=False, policy=POLICY)
 
@@ -809,6 +814,90 @@ class PolicyChange(unittest.TestCase):
         os.unlink(V.record_path(self.state, COMMIT))
         self.reverify()
         self.chk(self.new)
+
+    def test_reverify_in_test_mode_writes_a_test_mode_record(self):
+        # P3
+        rec = self.reverify(test=True)
+        self.assertIs(rec["test_mode"], True)
+        self.assertIs(json.loads(self.record())["test_mode"], True)
+        with self.assertRaisesRegex(V.Refused, "verified in test mode"):
+            self.chk(self.new)
+
+    def test_reverify_needs_the_signed_release_json(self):
+        # P9: never the directory's own copy
+        before = self.record()
+        for kind in ("missing", "symlink"):
+            path = os.path.join(self.d.name, f"no-release-json-{kind}.tar.gz")
+            with tarfile.open(path, "w:gz") as tf:
+                tf.add(self.root, arcname=COMMIT, filter=lambda t: None if t.name.endswith("/" + V.RELEASE_JSON) else t)
+                if kind == "symlink":
+                    t = tarfile.TarInfo(f"{COMMIT}/{V.RELEASE_JSON}"); t.type = tarfile.SYMTYPE; t.linkname = "MANIFEST.v2"
+                    tf.addfile(t)
+            with self.assertRaisesRegex(V.Refused, "no regular RELEASE.json", msg=kind):
+                self.reverify(tgz=path)
+        self.assertEqual(self.record(), before)
+
+    def test_reverify_cli_refuses_non_root(self):
+        # P5, before any file is read or written
+        import contextlib
+        from unittest import mock
+        err = io.StringIO()
+        with mock.patch.object(V.os, "geteuid", lambda: 1000), contextlib.redirect_stderr(err):
+            self.assertEqual(V.main(["reverify", self.root, self.tgz, "--bundle", self.tgz + ".jsonl"]), 1)
+        self.assertIn("must run as root", err.getvalue())
+
+    def commit(self, policy_path=None):
+        return V.commit_restamp(state_dir=self.state, releases=self.releases, policy_path=policy_path or self.new,
+                                test=False, check_owner=False)
+
+    def test_crash_after_the_policy_swap_is_recoverable(self):
+        # N-a: restamp staged, policy swapped, the moves never happened
+        V.write_restamped(self.restamp([self.root]), self.state)
+        with self.assertRaisesRegex(V.Refused, "--finish-restamp"):  # every check names the staged record
+            self.chk(self.new)
+        saved = V.STATE_DIR, V.POLICY_PATH
+        V.STATE_DIR, V.POLICY_PATH = self.state, self.new
+        try:
+            lint = [p for p in V.production_lint() if "verified/" in p]
+            self.assertEqual(len(lint), 1)
+            self.assertIn("interrupted --upgrade-tools", lint[0])
+        finally:
+            V.STATE_DIR, V.POLICY_PATH = saved
+        done = self.commit()
+        self.assertEqual([os.path.basename(p) for p in done["moved"]], [COMMIT + ".json.next"])
+        self.chk(self.new)
+        self.assertEqual(self.commit(), {"moved": [], "removed": []})  # idempotent
+        self.chk(self.new)
+        self.assertIn("RESTAMP_COMMITTED", open(os.path.join(self.state, "audit.log")).read())
+
+    def test_commit_removes_stale_staging_and_never_moves_a_bad_record(self):
+        verified = os.path.join(self.state, "verified")
+        # stopped BEFORE the policy swap: the staged record is bound to the new
+        # policy, the old one is still installed -> removed, old record kept
+        V.write_restamped(self.restamp([self.root]), self.state)
+        open(os.path.join(verified, COMMIT + ".json.tmp-abcd"), "w").close()
+        before = self.record()
+        done = self.commit(policy_path=self.old)
+        self.assertEqual(sorted(os.path.basename(p) for p in done["removed"]), [COMMIT + ".json.next", COMMIT + ".json.tmp-abcd"])
+        self.assertEqual(sorted(os.listdir(verified)), [COMMIT + ".json"])
+        self.assertEqual(self.record(), before)
+        self.chk(self.old)
+        # a staged record bound to the installed policy that does not pass
+        # (edited release_index) is never moved, and nothing else is either
+        staged = self.restamp([self.root])
+        staged[0][1]["release_index"] = 10_000
+        V.write_restamped(staged, self.state)
+        with self.assertRaisesRegex(V.Refused, "verified record"):
+            self.commit()
+        self.assertTrue(os.path.exists(V.record_path(self.state, COMMIT) + ".next"))
+        self.assertEqual(self.record(), before)
+        # a test-mode staged record outside test mode is not moved either
+        staged = self.restamp([self.root])
+        staged[0][1]["test_mode"] = True
+        V.write_restamped(staged, self.state)
+        with self.assertRaisesRegex(V.Refused, "verified in test mode"):
+            self.commit()
+        self.assertEqual(self.record(), before)
 
     def test_reverify_refuses_a_changed_directory(self):
         before = self.record()
@@ -866,7 +955,8 @@ class PolicyChange(unittest.TestCase):
         with self.assertRaisesRegex(V.Refused, "not trusted by the new policy"):
             self.restamp([self.root], new=tags_only)
         write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old), test_mode=True)
-        self.restamp([self.root], new=tags_only, test=True)  # test-mode records are not production records anyway
+        staged = self.restamp([self.root], new=tags_only, test=True)  # test-mode records are not production records anyway
+        self.assertIs(staged[0][1]["test_mode"], True)  # P1: never laundered into a production record
         write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old),
                      signer=f"https://github.com/{POLICY['signer_workflow']}@refs/heads/other")
         with self.assertRaisesRegex(V.Refused, "signer"):

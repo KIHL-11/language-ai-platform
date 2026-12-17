@@ -96,8 +96,8 @@ MUTANTS = [
      'tf.extractall(incoming, members=members, filter="fully_trusted")'),
     ("N-2 gate: --reason without text not refused", "                if i + 1 >= len(args) or i == 0:", "                if False:"),
     # delta review of 448c8b9: D-1 (policy change), D-3 (N5, N20), D-4 (N7)
-    ("D-1 record: policy binding skipped in test mode", '    if rec.get("policy_sha256") != current_sha:\n        raise Refused(f"{rid} {POLICY_CHANGED}")',
-     '    if False:\n        raise Refused(f"{rid} {POLICY_CHANGED}")'),
+    ("D-1 record: policy binding skipped in test mode", '    if rec.get("policy_sha256") != current_sha:\n        raise Refused(f"{rid} {POLICY_CHANGED}{hint}")',
+     '    if False:\n        raise Refused(f"{rid} {POLICY_CHANGED}{hint}")'),
     ("D-1 reverify: directory RELEASE.json not compared with the signed one", "    if sha256_file(os.path.join(rel, RELEASE_JSON)) != signed:", "    if False:"),
     ("D-1 reverify: archive root not compared with the directory", "        if top != rid:", "        if False:"),
     ("D-1 reverify: directory tree not verified",
@@ -115,6 +115,21 @@ MUTANTS = [
     ("N5 backstop: prefix check without separator", "real.startswith(base + os.sep)", "real.startswith(base)"),
     ("N7 inspect: first-level link parent skipped", "        for i in range(2, len(parts)):", "        for i in range(3, len(parts)):"),
     ("N20 backstop: interpreter exemption widened to /usr", "or real in interpreters:", 'or real.startswith("/usr/"):'),
+    # delta review of 38c440c: N-c (P1, P3, P4, P5, P9 of run3.py) and N-a (staged records)
+    ("P1 restamp: test_mode reset to False", '        new = {**rec, "policy_sha256": new_sha,', '        new = {**rec, "test_mode": False, "policy_sha256": new_sha,'),
+    ("P3 reverify: production record written in test mode", "    rec = make_record(att, rel, test=test, policy_path=policy_path)", "    rec = make_record(att, rel, test=False, policy_path=policy_path)"),
+    ("P4 check: record without policy_sha256 accepted in test mode", '    if rec.get("policy_sha256") != current_sha:\n        raise Refused(f"{rid} {POLICY_CHANGED}{hint}")',
+     '    if rec.get("policy_sha256") not in (current_sha, None):\n        raise Refused(f"{rid} {POLICY_CHANGED}{hint}")'),
+    ("P5 reverify: non-root allowed", '            if os.geteuid() != 0:\n                raise Refused("reverify must run as root")', '            if False:\n                raise Refused("reverify must run as root")'),
+    ("P9 reverify: falls back to the directory's RELEASE.json",
+     '        if m is None or not m.isreg():\n            raise Refused("the tarball has no regular RELEASE.json")\n        signed = hashlib.sha256(tf.extractfile(m).read()).hexdigest()',
+     '        signed = hashlib.sha256(tf.extractfile(m).read()).hexdigest() if m is not None and m.isreg() else sha256_file(os.path.join(rel, RELEASE_JSON))'),
+    ("N-a commit: staged record moved without the check", "        check_release(os.path.join(releases, rid), policy=current, state_dir=state_dir, releases=releases,\n"
+     "                      check_owner=check_owner, test=test, policy_sha256=current_sha, record_file=staged)\n", ""),
+    ("N-a commit: record staged for another policy moved in", "        if policy_of != current_sha:\n            stale.append(staged)\n            continue\n", ""),
+    ("N-a commit: stale staging and *.tmp-* not removed", "    for p in stale + temps:\n        os.unlink(p)\n", ""),
+    ("N-a check: no hint at a staged record", '        hint = " - a re-stamped record is staged', '        hint = "" if True else " - a re-stamped record is staged'),
+    ("N-a production-lint: staged records not named", '        if n.endswith(".json.next"):\n            problems.append(', '        if False:\n            problems.append('),
     # t0-bootstrap.py (B3/B4 of the review, B1/B5/B7 for completeness)
     ("B1 bootstrap: harness_variant flag ignored", ' and not info.get("harness_variant"))', ")", "bootstrap"),
     ("B3 bootstrap: MANIFEST.v2 vs RELEASE.json not compared",

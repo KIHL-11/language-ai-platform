@@ -658,6 +658,11 @@ check "session still valid after the media scenarios" grep -q '"user_id"' <<<"$m
 # no record silently usable, and the two explicit ways back must work:
 # reverify (F1 again + full tree check on the existing release) and the
 # re-stamping in --upgrade-tools.
+# N-b: previous must be a release distinct from current here (the earlier
+# steps left previous = current): activate older (authorized downgrade), then
+# current again.
+check "N-b: previous is a distinct release (older activated with --allow-downgrade --reason, then the base release)" bash -c "CLOUD_STORAGE_DATABASE_URL='$runtime_dsn' '$sbin/lap-activate' --allow-downgrade --reason 'SEC-07 validation (N-b)' '$older' >/dev/null 2>&1 && CLOUD_STORAGE_DATABASE_URL='$runtime_dsn' '$sbin/lap-activate' '$rel' >/dev/null 2>&1 && [ \"\$(readlink -f /opt/language-ai/current)\" = '$rel' ] && [ \"\$(readlink -f /opt/language-ai/previous)\" = '$older' ]"
+check "healthy on the base release (N-b)" wait_healthy
 prev_rel="$(readlink -f /opt/language-ai/previous)"
 tgz_of() { local id; id="$(basename "$1")"; if [ "$id" = "$sha" ]; then echo "$tarball"; else variant_tgz "${id#"$sha"-}"; fi; }
 python3 -I - /etc/language-ai/trust/policy.json "$work/policy.reformatted.json" <<'PY'
@@ -687,7 +692,7 @@ check "reverify is audited (REVERIFIED)" grep -q '"event": "REVERIFIED"' /var/li
 python3 -I - "$sbin/lap-install-host" "$work/mut-upgrade-no-restamp" <<'PY'
 import sys
 lines = open(sys.argv[1]).read().splitlines(keepends=True)
-hits = [i for i, l in enumerate(lines) if l.startswith('  staged="$("$verify" restamp ')]
+hits = [i for i, l in enumerate(lines) if l.startswith('  "$verify" restamp ')]
 assert len(hits) == 1
 del lines[hits[0]]
 open(sys.argv[2], "w").write("".join(lines))
@@ -705,6 +710,33 @@ install -o root -g root -m 0644 "$work/policy.before-d1.json" /etc/language-ai/t
 rm -rf /var/lib/lap-trust/verified; cp -a "$work/verified.before-d1" /var/lib/lap-trust/verified
 "$V" hash-t0 > /var/lib/lap-trust/t0.sha256
 check "T0, policy and records restored after the D-1 mutation check" bash -c "[ \"\$('$V' hash-t0)\" = \"\$1\" ] && '$V' check '$rel' >/dev/null" _ "$t0_before_d1"
+# N-a: a crash after the policy swap, before the staged records are moved in.
+# HARNESS ONLY: a mutant lap-install-host that stops at that point (the T0
+# install before it already put the release's real lap-install-host back).
+# Every check then names the staged record; --finish-restamp moves the records
+# in after a full check under the installed policy and is idempotent. The T0
+# copy, policy and records are put back for the real upgrade below.
+python3 -I - "$sbin/lap-install-host" "$work/mut-upgrade-crash" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines(keepends=True)
+hits = [i for i, l in enumerate(lines) if l.startswith('  "$verify" commit-restamp ')]
+assert len(hits) == 1
+lines[hits[0]] = "  exit 1  # HARNESS ONLY: simulated crash after the policy swap\n"
+open(sys.argv[2], "w").write("".join(lines))
+PY
+install -o root -g root -m 0755 "$work/mut-upgrade-crash" "$sbin/lap-install-host"
+crash_window() { local out; "$sbin/lap-install-host" --upgrade-tools "$rel" > "$logdir/upgrade-tools-crash.log" 2>&1 && return 1
+  out="$("$V" check "$rel" 2>&1)" && return 1
+  printf 'after a crash in --upgrade-tools: %s\n' "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
+  grep -q 'finish-restamp' <<<"$out" && compgen -G '/var/lib/lap-trust/verified/*.json.next' >/dev/null; }
+check "N-a: a crash after the policy swap leaves staged records; check refuses and names lap-install-host --finish-restamp" crash_window
+check "N-a: lap-install-host --finish-restamp moves the staged records in; current and previous pass check" bash -c "'$sbin/lap-install-host' --finish-restamp >/dev/null && '$V' check '$rel' >/dev/null && '$V' check '$prev_rel' >/dev/null && ! compgen -G '/var/lib/lap-trust/verified/*.next' && grep -q '\"event\": \"RESTAMP_COMMITTED\"' /var/lib/lap-trust/audit.log && grep -q '\"event\": \"RESTAMP_FINISHED\"' /var/lib/lap-trust/audit.log"
+check "N-a: --finish-restamp is idempotent (nothing left to move; checks still pass)" bash -c "[ -z \"\$('$V' commit-restamp)\" ] && '$sbin/lap-install-host' --finish-restamp >/dev/null && '$V' check '$rel' >/dev/null && '$V' check '$prev_rel' >/dev/null"
+install -o root -g root -m 0755 "$work/lap-install-host.t0" "$sbin/lap-install-host"
+install -o root -g root -m 0644 "$work/policy.before-d1.json" /etc/language-ai/trust/policy.json
+rm -rf /var/lib/lap-trust/verified; cp -a "$work/verified.before-d1" /var/lib/lap-trust/verified
+"$V" hash-t0 > /var/lib/lap-trust/t0.sha256
+check "T0, policy and records restored after the crash-window check" bash -c "[ \"\$('$V' hash-t0)\" = \"\$1\" ] && '$V' check '$rel' >/dev/null && '$V' check '$prev_rel' >/dev/null" _ "$t0_before_d1"
 
 # --------------------------------- release integrity: T0 upgrade and production lint
 check "--upgrade-tools from the verified release (formal policy) re-stamps current and previous (D-1); both still pass check" upgrade_keeps_rollback

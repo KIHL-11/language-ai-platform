@@ -14,6 +14,9 @@
 #       Runs as the ALREADY INSTALLED lap-install-host; the new policy must be
 #       the formal one. The records of this release, current and previous are
 #       re-stamped under the new policy first (D-1), all or nothing. Records old and new hashes (audit log, t0.sha256).
+#   lap-install-host --finish-restamp
+#       Recovery after an interrupted --upgrade-tools: moves the staged
+#       re-stamped records that pass under the installed policy (idempotent).
 #   lap-install-host --production-lint
 #       F8: fails while /etc/language-ai/test-mode exists, the policy is not the
 #       formal one, a T0 file changed, or an installed unit is not lint-clean.
@@ -37,6 +40,12 @@ audit() {  # one JSON line, root-only log
 
 if [ "${1:-}" = --production-lint ]; then
   exec "$verify" production-lint
+fi
+
+if [ "${1:-}" = --finish-restamp ]; then  # recovery after an interrupted --upgrade-tools (N-a)
+  "$verify" commit-restamp || die "staged records do not pass under the installed policy; see above (lap-verify-release reverify)"
+  audit RESTAMP_FINISHED "staged records committed"
+  exit 0
 fi
 
 if [ "${1:-}" = --upgrade-tools ]; then
@@ -68,8 +77,7 @@ if [ "${1:-}" = --upgrade-tools ]; then
   for l in /opt/language-ai/current /opt/language-ai/previous; do
     if [ -L "$l" ] && [ -d "$(readlink -f "$l")" ]; then keep+=("$(readlink -f "$l")"); fi
   done
-  staged=""
-  staged="$("$verify" restamp "$rel/deploy/host/trust/policy.json" "${keep[@]}")" || die "refusing --upgrade-tools: current/previous/this release cannot be re-stamped under the new policy (nothing changed)"
+  "$verify" restamp "$rel/deploy/host/trust/policy.json" "${keep[@]}" >/dev/null || die "refusing --upgrade-tools: current/previous/this release cannot be re-stamped under the new policy (nothing changed)"
   before="$("$verify" hash-t0 | sha256sum | cut -d' ' -f1)"
   for t in "${t0_tools[@]}"; do
     install -o root -g root -m 0755 "$rel/deploy/host/bin/$t" "$sbin/.$t.new"
@@ -77,7 +85,10 @@ if [ "${1:-}" = --upgrade-tools ]; then
   done
   install -o root -g root -m 0644 "$rel/deploy/host/trust/policy.json" "$trust/.policy.json.new"
   mv -f "$trust/.policy.json.new" "$trust/policy.json"
-  while IFS= read -r f; do if [ -n "$f" ]; then mv -f "$f" "${f%.next}"; fi; done <<<"$staged"
+  # Move the staged records in (each re-checked under the installed policy).
+  # If this does not complete, every check names the staged record; re-run
+  # lap-install-host --finish-restamp (idempotent).
+  "$verify" commit-restamp >/dev/null || die "the re-stamped records were not moved in; run lap-install-host --finish-restamp"
   install -d -m 0700 "$state"
   "$sbin/lap-verify-release" hash-t0 > "$state/t0.sha256.new" && mv -f "$state/t0.sha256.new" "$state/t0.sha256"
   after="$(sha256sum < "$state/t0.sha256" | cut -d' ' -f1)"

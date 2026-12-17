@@ -25,6 +25,9 @@ source the bootstrap installs (E12). It runs with the system interpreter
       attestation facts (source ref, signer) must satisfy the new formal policy
       and its tree the new policy's link rules; writes <record>.json.next bound
       to the new policy's digest (all or nothing; the caller moves them in)
+  commit-restamp               after the policy swap: move each staged record
+      that passes check under the installed policy into place, remove stale
+      ones and *.tmp-* leftovers (idempotent; lap-install-host --finish-restamp)
   gate <release-dir> [--allow-downgrade --reason TEXT]   F7 release_index gate
       (check, gate and record-activation outside test mode: formal policy and
       production records only - test_mode false, same policy_sha256, no variant)
@@ -631,7 +634,7 @@ def record_problem(rec: dict, rid: str, policy_sha256: str) -> str:
 
 def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
                   releases: str = RELEASES_DIR, check_owner: bool = True, full: bool = True,
-                  test: bool | None = None, policy_sha256: str | None = None) -> dict:
+                  test: bool | None = None, policy_sha256: str | None = None, record_file: str | None = None) -> dict:
     """full=True: verified record + complete tree walk (F3/F5).
     full=False (gate, record-activation; lap-activate runs the full check on the
     same release first): verified record + RELEASE.json + MANIFEST.v2 digests,
@@ -642,7 +645,7 @@ def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
     test = test_mode() if test is None else test
     rel = release_dir(path, releases)
     rid = os.path.basename(rel)
-    rec_file = record_path(state_dir, rid)
+    rec_file = record_file or record_path(state_dir, rid)  # record_file: a staged .next (commit_restamp)
     if not os.path.isfile(rec_file):
         raise Refused(f"{rid} has no verified record (never verified by lap-verify-release install)")
     if check_owner:
@@ -650,15 +653,18 @@ def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
         trusted_path(rel)
     rec = json.load(open(rec_file, encoding="utf-8"))
     current_sha = sha256_file(POLICY_PATH) if policy_sha256 is None else policy_sha256
+    hint = ""
+    if record_file is None and os.path.exists(rec_file + ".next"):
+        hint = " - a re-stamped record is staged (interrupted --upgrade-tools): run lap-install-host --finish-restamp"
     if not test:
         lint_policy(policy, allow_test_refs=False)
         problem = record_problem(rec, rid, current_sha)
         if problem:
-            raise Refused(f"{rid} {problem}; refused outside test mode")
+            raise Refused(f"{rid} {problem}; refused outside test mode{hint}")
     # The record is bound to the installed policy file in test mode too, so the
     # harness sees exactly what a policy change does on a host (D-1).
     if rec.get("policy_sha256") != current_sha:
-        raise Refused(f"{rid} {POLICY_CHANGED}")
+        raise Refused(f"{rid} {POLICY_CHANGED}{hint}")
     if full:
         info = verify_tree(rel, policy=policy, release_id=rid)
     else:
@@ -766,6 +772,52 @@ def write_restamped(staged: list, state_dir: str = STATE_DIR) -> list:
         audit(state_dir, "RESTAMPED", release=os.path.basename(rec_file)[:-len(".json")],
               policy_sha256=rec["policy_sha256"], previous_policy_sha256=rec["restamped_from_policy_sha256"])
     return files
+
+
+def commit_restamp(*, state_dir: str = STATE_DIR, releases: str = RELEASES_DIR, policy_path: str = POLICY_PATH,
+                   test: bool | None = None, check_owner: bool = True) -> dict:
+    """N-a: move staged <id>.json.next records into place AFTER the policy swap
+    (lap-install-host --upgrade-tools, and --finish-restamp after a crash).
+    Idempotent. Each staged record is moved only if it passes the full check
+    under the INSTALLED policy (as if it were the record); one bound to another
+    policy (an upgrade that stopped before the swap) is never used and is
+    removed, as are write_atomic leftovers (*.tmp-*). A staged record that is
+    bound to the installed policy but fails the check stays and is reported:
+    nothing is moved in that case."""
+    test = test_mode() if test is None else test
+    verified = os.path.join(state_dir, "verified")
+    names = sorted(os.listdir(verified)) if os.path.isdir(verified) else []
+    current = load_policy(policy_path, for_signature=False, test=test, check_owner=check_owner)
+    current_sha = sha256_file(policy_path)
+    moves, stale, temps = [], [], [os.path.join(verified, n) for n in names if ".tmp-" in n]
+    for n in names:
+        if not n.endswith(".json.next") or ".tmp-" in n:
+            continue
+        staged = os.path.join(verified, n)
+        rid = n[:-len(".json.next")]
+        try:
+            policy_of = json.load(open(staged, encoding="utf-8")).get("policy_sha256")
+        except (OSError, ValueError, AttributeError) as e:
+            raise Refused(f"staged record {n} is unreadable ({e}); nothing moved") from None
+        if policy_of != current_sha:
+            stale.append(staged)
+            continue
+        check_release(os.path.join(releases, rid), policy=current, state_dir=state_dir, releases=releases,
+                      check_owner=check_owner, test=test, policy_sha256=current_sha, record_file=staged)
+        moves.append(staged)
+    for staged in moves:
+        os.replace(staged, staged[:-len(".next")])
+    for p in stale + temps:
+        os.unlink(p)
+    if moves or stale or temps:
+        fd = os.open(verified, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        audit(state_dir, "RESTAMP_COMMITTED", moved=[os.path.basename(p) for p in moves],
+              removed=[os.path.basename(p) for p in stale + temps])
+    return {"moved": moves, "removed": stale + temps}
 
 
 def gate(info: dict, *, state_dir: str, allow_downgrade: bool, reason: str) -> None:
@@ -942,6 +994,14 @@ def production_lint() -> list:
         policy_sha256 = ""
     verified = os.path.join(STATE_DIR, "verified")
     for n in sorted(os.listdir(verified)) if os.path.isdir(verified) else []:
+        if ".tmp-" in n:
+            problems.append(f"verified/{n} is a leftover of an interrupted write "
+                            "(lap-install-host --finish-restamp removes it)")
+            continue
+        if n.endswith(".json.next"):
+            problems.append(f"verified/{n} is a re-stamped record staged by an interrupted --upgrade-tools "
+                            "(lap-install-host --finish-restamp moves or removes it)")
+            continue
         try:
             problem = record_problem(json.load(open(os.path.join(verified, n), encoding="utf-8")),
                                      n[:-len(".json")] if n.endswith(".json") else n, policy_sha256)
@@ -1041,6 +1101,13 @@ def main(argv: list) -> int:
                 raise SystemExit("usage: lap-verify-release restamp <new-policy.json> <release-dir>...")
             for f in write_restamped(restamp(args[0], args[1:])):
                 print(f)
+            return 0
+        if cmd == "commit-restamp":
+            done = commit_restamp()
+            for p in done["moved"]:
+                print(f"moved {os.path.basename(p)}")
+            for p in done["removed"]:
+                print(f"removed {os.path.basename(p)}")
             return 0
         if cmd == "check":
             info = check_release(args[0], policy=load_policy(for_signature=False))
