@@ -1,0 +1,129 @@
+#!/bin/bash
+# Host configuration and T0 tool upgrades from a VERIFIED release (SEC-07 F2, T0).
+# Installed as /usr/local/sbin/lap-install-host (root:root 0755); never run
+# from inside a release (E12). Every input comes from a release that
+# lap-verify-release installed and that still matches its verified record.
+#
+#   lap-install-host <release-dir> staging|production
+#       Host configuration: systemd units (linted: no root ExecStart* outside
+#       /usr/local/sbin), app.env (key allowlist), Caddyfile, state directories.
+#       production additionally requires the production lint (no test mode).
+#   lap-install-host --upgrade-tools [--allow-downgrade --reason TEXT] <release-dir>
+#       Replace the T0 tools and the trust policy with the copies in a verified
+#       release whose release_index passes the F7 gate (as for activation).
+#       Runs as the ALREADY INSTALLED lap-install-host; the new policy must be
+#       the formal one. The records of this release, current and previous are
+#       re-stamped under the new policy first (D-1), all or nothing. Records old and new hashes (audit log, t0.sha256).
+#   lap-install-host --finish-restamp
+#       Recovery after an interrupted --upgrade-tools: moves the staged
+#       re-stamped records that pass under the installed policy (idempotent).
+#   lap-install-host --production-lint
+#       F8: fails while /etc/language-ai/test-mode exists, the policy is not the
+#       formal one, a T0 file changed, or an installed unit is not lint-clean.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+umask 022
+sbin=/usr/local/sbin
+verify="$sbin/lap-verify-release"
+trust=/etc/language-ai/trust
+state=/var/lib/lap-trust
+t0_tools=(lap-verify-release lap-activate lap-install-host lap-preflight lap-healthcheck lap-check-media lap-fetch-secrets lap-recovery-point lap-migrate lap-prepare-media)
+die() { echo "lap-install-host: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "must run as root"
+case "$(readlink -f "$0")" in "$sbin/lap-install-host") ;; *) die "run the installed T0 copy ($sbin/lap-install-host), not $(readlink -f "$0")" ;; esac
+
+audit() {  # one JSON line, root-only log
+  install -d -m 0700 "$state"
+  python3 -I -c 'import json,sys,datetime; print(json.dumps({"time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "event": sys.argv[1], "detail": sys.argv[2]}, sort_keys=True))' "$1" "$2" >> "$state/audit.log"
+  chmod 0600 "$state/audit.log"
+}
+
+if [ "${1:-}" = --production-lint ]; then
+  exec "$verify" production-lint
+fi
+
+if [ "${1:-}" = --finish-restamp ]; then  # recovery after an interrupted --upgrade-tools (N-a)
+  "$verify" commit-restamp || die "staged records do not pass under the installed policy; see above (lap-verify-release reverify)"
+  audit RESTAMP_FINISHED "staged records committed"
+  exit 0
+fi
+
+if [ "${1:-}" = --upgrade-tools ]; then
+  shift
+  gate_extra=()
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      --allow-downgrade) gate_extra+=(--allow-downgrade); shift ;;
+      --reason) [ $# -gt 2 ] && [ -n "${2:-}" ] || die "--reason needs text"; gate_extra+=(--reason "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# = 1 ] || die "usage: lap-install-host --upgrade-tools [--allow-downgrade --reason TEXT] <release-dir>"
+  rel="$(readlink -f "$1")"
+  "$verify" check "$rel" >/dev/null || die "refusing --upgrade-tools: $rel is not a verified release"
+  # F7 for T0 itself (m-3): an older verified release must not roll the
+  # verifier back unless the downgrade is authorized (audited by the gate).
+  "$verify" gate "$rel" "${gate_extra[@]}" || die "refusing --upgrade-tools: $(basename "$rel") is below min_release_index"
+  "$verify" lint-policy --formal "$rel/deploy/host/trust/policy.json" || die "refusing --upgrade-tools: the release's trust policy is not the formal policy"
+  for t in "${t0_tools[@]}"; do
+    [ -f "$rel/deploy/host/bin/$t" ] && [ ! -L "$rel/deploy/host/bin/$t" ] || die "refusing --upgrade-tools: $t missing in $rel"
+  done
+  # D-1: verified records are bound to the installed policy file. Re-stamp the
+  # releases that activation and rollback need (this one, current, previous)
+  # under the new policy BEFORE anything changes: each must pass check now, its
+  # attestation must satisfy the new policy. Any refusal leaves T0, the policy
+  # and every record as they were. Other releases: lap-verify-release reverify.
+  keep=("$rel")
+  for l in /opt/language-ai/current /opt/language-ai/previous; do
+    if [ -L "$l" ] && [ -d "$(readlink -f "$l")" ]; then keep+=("$(readlink -f "$l")"); fi
+  done
+  "$verify" restamp "$rel/deploy/host/trust/policy.json" "${keep[@]}" >/dev/null || die "refusing --upgrade-tools: current/previous/this release cannot be re-stamped under the new policy (nothing changed)"
+  before="$("$verify" hash-t0 | sha256sum | cut -d' ' -f1)"
+  for t in "${t0_tools[@]}"; do
+    install -o root -g root -m 0755 "$rel/deploy/host/bin/$t" "$sbin/.$t.new"
+    mv -f "$sbin/.$t.new" "$sbin/$t"
+  done
+  install -o root -g root -m 0644 "$rel/deploy/host/trust/policy.json" "$trust/.policy.json.new"
+  mv -f "$trust/.policy.json.new" "$trust/policy.json"
+  # Move the staged records in (each re-checked under the installed policy).
+  # If this does not complete, every check names the staged record; re-run
+  # lap-install-host --finish-restamp (idempotent).
+  "$verify" commit-restamp >/dev/null || die "the re-stamped records were not moved in; run lap-install-host --finish-restamp"
+  install -d -m 0700 "$state"
+  "$sbin/lap-verify-release" hash-t0 > "$state/t0.sha256.new" && mv -f "$state/t0.sha256.new" "$state/t0.sha256"
+  after="$(sha256sum < "$state/t0.sha256" | cut -d' ' -f1)"
+  audit T0_UPGRADED "from $(basename "$rel"): t0 set $before -> $after"
+  echo "T0 tools upgraded from $(basename "$rel")"; cat "$state/t0.sha256"
+  exit 0
+fi
+
+rel="$(readlink -f "${1:?usage: lap-install-host <release-dir> staging|production}")"; env="${2:?staging|production}"
+case "$env" in staging|production) ;; *) die "env must be staging or production" ;; esac
+"$verify" check "$rel" >/dev/null || die "refusing: $rel is not a verified release"
+"$verify" lint-units "$rel/deploy/host/systemd" || die "refusing: the release's systemd units fail the root-execution lint"
+"$verify" lint-env "$rel/deploy/host/env/$env.app.env" || die "refusing: $env.app.env fails the key allowlist"
+if [ "$env" = production ]; then
+  [ ! -e /etc/language-ai/test-mode ] || die "refusing production: /etc/language-ai/test-mode exists"
+fi
+
+install -d -m 0755 /etc/language-ai
+install -m 0644 "$rel/deploy/host/env/$env.app.env" /etc/language-ai/app.env
+for u in "$rel/deploy/host/systemd/"*.service "$rel/deploy/host/systemd/"*.timer; do
+  install -o root -g root -m 0644 "$u" "/etc/systemd/system/.$(basename "$u").new"
+  mv -f "/etc/systemd/system/.$(basename "$u").new" "/etc/systemd/system/$(basename "$u")"
+done
+install -m 0644 "$rel/deploy/host/caddy/Caddyfile" /etc/caddy/Caddyfile
+# Caddy reads its site address from the environment.
+install -d -m 0755 /etc/systemd/system/caddy.service.d
+cat > /etc/systemd/system/caddy.service.d/language-ai.conf <<CONF
+[Service]
+EnvironmentFile=/etc/language-ai/app.env
+Environment=LAP_HTTPS_PORT= LAP_CADDY_GLOBAL=
+CONF
+install -d -m 0750 -o lap -g lap /var/lib/language-ai /var/lib/language-ai/cache /var/lib/language-ai/storage /var/lib/language-ai/media
+[ -L /opt/language-ai/current ] || ln -sfn "$rel" /opt/language-ai/current
+[ -f "$state/t0.sha256" ] || { "$verify" hash-t0 > "$state/t0.sha256.new" && mv -f "$state/t0.sha256.new" "$state/t0.sha256"; }
+systemctl daemon-reload
+systemctl enable language-ai-secrets.service language-ai.service language-ai-healthcheck.timer language-ai-backup-check.timer caddy
+audit HOST_INSTALLED "$env from $(basename "$rel")"
+echo "installed host configuration for $env from $(basename "$rel")"

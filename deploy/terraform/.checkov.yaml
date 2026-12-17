@@ -1,0 +1,18 @@
+# Reviewed exceptions for the Phase 9 staging/production stack. Every other
+# Checkov finding fails CI. Re-review when the Owner's cost or HA decisions change.
+framework:
+  - terraform
+skip-check:
+  - CKV_AWS_157   # RDS Multi-AZ: Owner decision, single instance for first release (RTO <= 4 h via PITR restore)
+  - CKV_AWS_118   # RDS enhanced monitoring: extra cost; CloudWatch basic metrics + alarms used
+  - CKV_AWS_353   # RDS Performance Insights: not needed at this size
+  - CKV_AWS_161   # RDS IAM auth: app uses separated password roles (migration owner / runtime); unused feature
+  - CKV_AWS_126   # EC2 detailed monitoring: extra cost; status-check alarms + CloudWatch agent memory alarm
+  - CKV2_AWS_11   # VPC flow logs: extra ingestion cost; no ingress except 80/443, SG-scoped DB
+  - CKV_AWS_260   # Port 80 open: required for ACME HTTP-01 and the HTTPS redirect (Caddy serves nothing else on 80)
+  - CKV_AWS_273   # IAM user: SES SMTP needs IAM user credentials; scoped to ses:SendRawEmail for one From address
+  - CKV_AWS_18    # Release bucket access logging: artifacts are reproducible, bucket is private + KMS + versioned
+  - CKV_AWS_144   # Release bucket replication: artifacts are rebuildable from Git
+  - CKV2_AWS_62   # Release bucket event notifications: not used
+  - CKV_AWS_338   # Log retention >= 1 year: 30 days for RDS logs (cost choice; raise for production if required)
+  - CKV_AWS_394   # AZ data source pinning: subnets are created once; AZ list growth does not change existing subnets

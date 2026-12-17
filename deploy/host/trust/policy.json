@@ -1,0 +1,11 @@
+{
+  "deny_self_hosted_runners": true,
+  "gh": "/usr/bin/gh",
+  "oidc_issuer": "https://token.actions.githubusercontent.com",
+  "policy_version": 1,
+  "predicate_type": "https://slsa.dev/provenance/v1",
+  "python_symlink_targets": ["/usr/bin/python3.12"],
+  "repository": "KIHL-11/language-ai-platform",
+  "signer_workflow": "KIHL-11/language-ai-platform/.github/workflows/release-build.yml",
+  "source_refs": ["refs/heads/main", "refs/tags/v*"]
+}

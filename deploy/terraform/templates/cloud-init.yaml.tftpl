@@ -1,0 +1,45 @@
+#cloud-config
+# OS preparation only (idempotent). The application, its systemd units and the
+# Caddy configuration are installed from a release artifact by
+# deploy/host/bin/lap-install-host (runbook), never baked into user data.
+# No secrets here: user data is readable by anyone who can describe the instance.
+package_update: true
+package_upgrade: true
+packages:
+  - caddy
+  - postgresql-client-16
+  - python3.12
+  - python3.12-venv
+  - jq
+  - unattended-upgrades
+snap:
+  commands:
+    - snap install aws-cli --classic
+users:
+  - name: lap
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/language-ai
+write_files:
+  - path: /etc/language-ai/instance.env
+    permissions: "0644"
+    content: |
+      LAP_ENV=${env}
+      LAP_REGION=${region}
+      LAP_APP_HOSTNAME=${app_hostname}
+      LAP_RELEASE_BUCKET=${release_bucket}
+  - path: /usr/local/sbin/lap-prepare-media
+    permissions: "0755"
+    content: |
+      ${indent(6, prepare_media)}
+runcmd:
+  - [bash, -c, "install -d -m 0755 -o root -g root /opt/language-ai /opt/language-ai/releases"]
+  - [bash, -c, "install -d -m 0750 -o lap -g lap /var/lib/language-ai"]
+  # Media volume (DEP-03): lap-prepare-media (deploy/host/bin) formats ONLY a
+  # device without any signature on a host that never had media, refuses a
+  # wrong or foreign volume, records its identity for lap-check-media and mounts
+  # it by UUID. A failure here leaves /srv/media unmounted and root:root 0000;
+  # language-ai.service then refuses to start.
+  - [/usr/local/sbin/lap-prepare-media, "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${media_volume}", "${env}"]
+  - [bash, -c, "fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab || true"]
+  - [systemctl, enable, --now, unattended-upgrades]
