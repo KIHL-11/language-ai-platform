@@ -9,12 +9,17 @@
 #       same architecture as a constraint, so CORE never picks a version the
 #       FULL lock does not pin. lockfile-tool.py subset then proves the CORE lock
 #       is a subset of the FULL lock (same versions, identical hash sets).
+#   deploy/requirements/build-tools.lock.txt  the release BUILD tools (pip and
+#       the setuptools build backend, exact pins in build-tools.in, pure-Python
+#       wheels, the same file for both architectures); never in a runtime venv.
 # The PyTorch CPU index is an extra index; "unsafe-best-match" is safe here
 # because installs use --require-hashes: a file from any index is accepted only
 # if its hash is pinned in the lockfile (no dependency confusion). CORE uses the
 # same index options so that shared packages resolve to the same files.
-# The resolver is pinned in CI (astral-sh/setup-uv "version", deploy-validate.yml
-# and release-build.yml); use the same uv version locally (UV_EXPECTED below).
+# The resolver is pinned in CI: astral-sh/setup-uv "version: 0.13.17" in
+# deploy-validate.yml (this script, "Lockfiles are current") and in
+# release-build.yml (the attested build); use the same uv version locally
+# (UV_EXPECTED below). deploy-validate.yml checks that every pin matches.
 set -euo pipefail
 repo="$(git rev-parse --show-toplevel)"
 UV_EXPECTED=0.13.17
@@ -31,3 +36,5 @@ for arch in aarch64 x86_64; do
   uv pip compile backend/requirements-core.txt -c "$full" --python-platform "$arch-manylinux_2_28" "${common[@]}" -o "$core"
   python3 deploy/scripts/lockfile-tool.py subset "$full" "$core"
 done
+uv pip compile deploy/requirements/build-tools.in --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+  --index-url https://pypi.org/simple --generate-hashes --emit-index-url --no-header -o deploy/requirements/build-tools.lock.txt

@@ -14,6 +14,13 @@ name: Release build (attested)
 # release-<arch>-core for core) for offline verification (gh attestation
 # verify --bundle). It does
 # not create a GitHub Release and deploys nothing.
+# Build tools (A2-2): uv is pinned (setup-uv "version", the resolver the locks
+# were compiled with), with NO Actions cache (enable-cache: false, UV_NO_CACHE)
+# so nothing a cache entry holds can reach the attested build; pip and the
+# setuptools build backend are hash-pinned (deploy/requirements/
+# build-tools.lock.txt) and the one sdist-only package is built from its
+# hash-pinned sdist with --no-build-isolation; everything else is wheels only
+# (build-release.sh step 3/5, hermetic HOME, no pip/uv config or cache).
 # deploy-validate.yml calls it for pull requests (workflow_call): those
 # attestations carry refs/pull/<n>/merge, which the formal policy REJECTS; the
 # validation proves that, and uses a clearly labelled harness-only policy that
@@ -58,6 +65,9 @@ jobs:
             artifact: release-aarch64-core
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      UV_NO_CACHE: '1'
+      PIP_NO_CACHE_DIR: '1'
     permissions:
       contents: read
       id-token: write       # Sigstore signing certificate (OIDC)
@@ -71,6 +81,14 @@ jobs:
         with:
           node-version: '22'
       - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.17'   # = UV_EXPECTED in deploy/scripts/compile-locks.sh (checked by deploy-validate.yml)
+          enable-cache: false  # every build starts cold: no cached wheel or sdist build can enter the release
+      - name: Build tool versions (uv pinned, no cache)
+        run: |
+          test "$(uv --version | awk '{print $2}')" = 0.13.17
+          uv --version
+          echo "uv cache dir: $(uv cache dir) (UV_NO_CACHE=$UV_NO_CACHE)"
       - name: Python 3.12 venv
         run: |
           sudo apt-get update -q

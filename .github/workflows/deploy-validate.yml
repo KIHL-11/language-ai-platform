@@ -4,9 +4,11 @@ name: Deployment validation (isolated, no AWS)
 #    mocked provider, the SES sender policy evaluated against documented IAM
 #    semantics, and Checkov with the reviewed exceptions in
 #    deploy/terraform/.checkov.yaml;
-#  - lockfiles: deploy/requirements/linux-<arch>.lock.txt (FULL) and
-#    linux-<arch>.core.lock.txt (CORE) are current for backend/requirements*.txt,
-#    and each CORE lock is a subset of the FULL lock (same versions and hashes);
+#  - lockfiles: deploy/requirements/linux-<arch>.lock.txt (FULL),
+#    linux-<arch>.core.lock.txt (CORE) and build-tools.lock.txt (release build
+#    tools) are current, regenerated with a cold uv cache by the pinned uv, and
+#    each CORE lock is a subset of the FULL lock (same versions and hashes);
+#    every setup-uv in the workflows pins the same uv version;
 #  - release trust (SEC-07): verifier unit tests, mutation tests and a
 #    reproduction of the pre-SEC-07 behaviour (no root, no network);
 #  - the release is built and attested by release-build.yml (the formal signer
@@ -88,9 +90,31 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.13.17'   # the resolver the committed locks were generated with (compile-locks.sh)
-      - name: Lockfile tool unit tests (subset, test overlay, comments-only)
+          enable-cache: false
+      - name: Every setup-uv pins the uv version the locks are compiled with
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys
+          want = re.search(r"^UV_EXPECTED=(\S+)$", open("deploy/scripts/compile-locks.sh").read(), re.M).group(1)
+          bad = []
+          for f in sorted(glob.glob(".github/workflows/*.yml")):
+              lines = open(f).read().splitlines()
+              for i, line in enumerate(lines):
+                  if re.match(r"\s*(-\s*)?uses:\s*astral-sh/setup-uv@", line):
+                      block = "\n".join(lines[i + 1:i + 5])
+                      m = re.search(r"version:\s*'([^']+)'", block)
+                      print(f"{f}:{i + 1}: setup-uv version {m.group(1) if m else None}")
+                      if not m or m.group(1) != want:
+                          bad.append(f"{f}:{i + 1}")
+          print(f"UV_EXPECTED={want}; unpinned or different: {bad}")
+          sys.exit(1 if bad else 0)
+          PY
+          test "$(uv --version | awk '{print $2}')" = "$(sed -n 's/^UV_EXPECTED=//p' deploy/scripts/compile-locks.sh)"
+      - name: Lockfile tool unit tests (subset, split, test overlay, comments-only)
         run: python3 deploy/scripts/test_lockfile_tool.py -v
-      - name: Regenerate FULL and CORE locks (and check CORE is a subset of FULL)
+      - name: Regenerate FULL, CORE and build-tools locks with a cold cache (and check CORE is a subset of FULL)
+        env:
+          UV_NO_CACHE: '1'
         run: bash deploy/scripts/compile-locks.sh
       - name: Require no lockfile drift (FULL and CORE, tracked and untracked)
         run: |
@@ -100,6 +124,7 @@ jobs:
           git diff --exit-code --stat -- deploy/requirements
           test -z "$(git status --porcelain -- deploy/requirements)"
           for a in x86_64 aarch64; do test -f "deploy/requirements/linux-$a.lock.txt" && test -f "deploy/requirements/linux-$a.core.lock.txt"; done
+          test -f deploy/requirements/build-tools.lock.txt
 
   trust:
     name: Release trust unit + mutation tests (SEC-07)

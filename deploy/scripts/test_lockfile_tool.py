@@ -122,6 +122,26 @@ class LockfileToolTest(unittest.TestCase):
         self.assertEqual(names, ["iniconfig", "pytest"])  # packaging is already in CORE, torch is not pytest's
         self.assertTrue(out.startswith("--index-url https://pypi.org/simple\n"))
 
+    def test_split_separates_sdist_builds_and_keeps_hashes(self):
+        full = self.write("f", FULL)
+        b, sd = os.path.join(self.d.name, "b.lock"), os.path.join(self.d.name, "s.lock")
+        rc, out = self.run_main("split", full, "Packaging", b, sd)
+        self.assertEqual(rc, 0, out)
+        bin_entries, bin_opts = T.parse(b)
+        sd_entries, sd_opts = T.parse(sd)
+        all_entries, opts = T.parse(full)
+        self.assertEqual(bin_opts, opts)
+        self.assertEqual(sd_opts, opts)
+        self.assertEqual(list(sd_entries), ["packaging"])
+        self.assertEqual(sorted(bin_entries), sorted(set(all_entries) - {"packaging"}))
+        for name, e in {**bin_entries, **sd_entries}.items():  # nothing dropped or altered
+            self.assertEqual((e["version"], e["hashes"]), (all_entries[name]["version"], all_entries[name]["hashes"]))
+        rc, out = self.run_main("split", full, "packaging,not-there", b, sd)
+        self.assertEqual(rc, 1)
+        self.assertIn("not-there", out)
+        rc, out = self.run_main("split", full, "", b, sd)
+        self.assertEqual(rc, 1)
+
     def test_comments_only(self):
         diff = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-    # via -r backend/requirements.txt\n+    # via -r backend/requirements-core.txt\n"
         rc, out = self.run_main("comments-only", self.write("d", diff))

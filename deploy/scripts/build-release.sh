@@ -12,14 +12,19 @@
 # Profiles (deploy/README.md "Deployment profiles"):
 #   full  backend/requirements.txt via deploy/requirements/linux-<arch>.lock.txt;
 #         venv with pip and a copied interpreter (python -m venv --copies),
-#         installed by uv (pip as fallback); the unchanged release default.
+#         installed by uv --no-build (the tool-venv pip as fallback); the
+#         release default.
 #   core  backend/requirements-core.txt via linux-<arch>.core.lock.txt (a subset
 #         of the full lock: same versions and hashes); venv WITHOUT pip
-#         (--without-pip) linked to /usr/bin/python3.12, installed by pip
-#         from a separate tool venv with
-#         --require-hashes --no-deps, site-packages compiled here to
-#         checked-hash bytecode. PENDING Owner/independent
-#         review; not the same thing as the A4 measurement venv.
+#         (--without-pip) linked to /usr/bin/python3.12, installed by the
+#         tool-venv pip with --require-hashes --no-deps --only-binary :all:,
+#         site-packages compiled here to checked-hash bytecode. PENDING
+#         Owner/independent review; not the same thing as the A4 measurement venv.
+# Build tools (both profiles, A2-2): pip and setuptools hash-pinned in
+# deploy/requirements/build-tools.lock.txt (a tool venv outside the release);
+# the one sdist-only package is built once from its hash-pinned sdist with
+# --no-build-isolation; everything else is wheels only; no cache, no pip/uv
+# config, an empty HOME.
 # The profile is recorded in RELEASE.json ("profile", "requirements") and in
 # deploy/PROFILE, which MANIFEST.v2 lists like every other file.
 #
@@ -78,7 +83,57 @@ cp -a "$work/deploy/host" "$work/deploy/requirements" "$dest/deploy/"
 cp -a "$work/deploy/README.md" "$dest/deploy/" 2>/dev/null || true
 printf '%s\n' "$profile" > "$dest/deploy/PROFILE"
 
-echo "[3/5] $profile venv from $lock (hash-checked)"
+echo "[3/5] $profile venv from $lock (hash-checked, hermetic, no unpinned build dependency)"
+# Hermetic installer environment (A2-2): an empty HOME/XDG dirs (no user cache
+# or config is read: pip's isolated build subprocesses used ~/.cache/pip even
+# with --no-cache-dir), no pip/uv config file, no cache, and only the TLS and
+# proxy variables passed through (no PIP_*/UV_* index or find-links override).
+bhome="$work/build-home"; mkdir -p "$bhome"
+keep=()
+for v in SSL_CERT_FILE SSL_CERT_DIR PIP_CERT REQUESTS_CA_BUNDLE UV_NATIVE_TLS HTTPS_PROXY https_proxy HTTP_PROXY http_proxy NO_PROXY no_proxy; do
+  [ -n "${!v:-}" ] && keep+=("$v=${!v}")
+done
+hermetic() {
+  env -i PATH="$PATH" LANG=C.UTF-8 HOME="$bhome" XDG_CACHE_HOME="$bhome/.cache" XDG_CONFIG_HOME="$bhome/.config" \
+    PIP_CONFIG_FILE=/dev/null PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 \
+    UV_NO_CACHE=1 UV_NO_CONFIG=1 PYTHONDONTWRITEBYTECODE=1 SOURCE_DATE_EPOCH="$epoch" "${keep[@]}" "$@"
+}
+# Build tools: a tool venv OUTSIDE the release. ensurepip (the host's
+# python3.12-venv) only bootstraps; it then installs the exact, hash-pinned pip
+# and setuptools of deploy/requirements/build-tools.lock.txt (wheels only).
+tools_lock="$work/deploy/requirements/build-tools.lock.txt"
+"$python" -m venv "$work/pip-tool"
+tool="$work/pip-tool/bin/python"
+hermetic "$tool" -m pip install --quiet --require-hashes --no-deps --only-binary :all: -r "$tools_lock"
+want_pip="$(sed -n 's/^pip==\([^ ]*\).*/\1/p' "$tools_lock")"; want_st="$(sed -n 's/^setuptools==\([^ ]*\).*/\1/p' "$tools_lock")"
+have="$(hermetic "$tool" -c 'import importlib.metadata as m; print(m.version("pip"), m.version("setuptools"))')"
+[ "$have" = "$want_pip $want_st" ] || { echo "build tools are $have, the lock pins $want_pip $want_st" >&2; exit 2; }
+echo "build tools: pip $want_pip, setuptools $want_st (hash-pinned, $tools_lock)"
+# Packages published only as an sdist are built ONCE here from their
+# hash-pinned sdist, with the hash-pinned setuptools and --no-build-isolation
+# (the backend runs in the tool venv; nothing else is fetched). Everything else
+# is installed wheels-only, so an sdist can never be built with an unpinned
+# backend; a new sdist-only dependency fails the build until it is listed here.
+sdist_only="eng-to-ipa"
+python3 -I "$work/deploy/scripts/lockfile-tool.py" split "$work/$lock" "$sdist_only" "$work/binary.lock" "$work/sdist.lock"
+mkdir -p "$work/wheels"
+hermetic "$tool" -m pip wheel --quiet --no-deps --no-build-isolation --no-binary :all: --require-hashes \
+  -r "$work/sdist.lock" -w "$work/wheels"
+# Pin each built wheel by its hash; installed from a local index (--find-links,
+# --no-index), so no direct_url.json with a build path ends up in the release.
+python3 -I - "$work/wheels" "$work/sdist.lock" > "$work/built.lock" <<'PY'
+import hashlib, os, re, sys
+wheels, sdist_lock = sys.argv[1:]
+names = [m.group(1) for m in re.finditer(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)", open(sdist_lock).read(), re.M)]
+files = sorted(os.listdir(wheels))
+if len(files) != len(names):
+    sys.exit(f"expected {len(names)} built wheel(s), found {files}")
+for f in files:
+    name, version = f.split("-")[:2]
+    digest = hashlib.sha256(open(os.path.join(wheels, f), "rb").read()).hexdigest()
+    print(f"{name.replace('_', '-')}=={version} --hash=sha256:{digest}")
+    print(f"built wheel {f} sha256 {digest}", file=sys.stderr)
+PY
 if [ "$profile" = core ]; then
   # CORE: no pip in the venv (the release is read-only and verified; nothing is
   # ever installed into it on the host); every file hash-pinned.
@@ -87,16 +142,14 @@ if [ "$profile" = core ]; then
   # (policy.json python_symlink_targets). The stdlib comes from the host's
   # python3.12 in either case (pyvenv.cfg home); --copies would add three
   # 7.6 MiB interpreter copies, about 23 MiB over the CORE disk budget.
-  # The installer is pip from a separate tool venv OUTSIDE the release (pip >=
-  # 22.3 for --python), with no cache, so every file comes from the index and is
-  # checked against the lock. Not --only-binary: eng-to-ipa 0.0.2 exists only as
-  # an sdist (hash-pinned), which the full profile builds as well.
+  # The installer is the hash-pinned pip of the tool venv (pip >= 22.3 for
+  # --python), wheels only, every file checked against the lock.
   "$python" -m venv --without-pip "$dest/venv"
-  "$python" -m venv "$work/pip-tool"
-  "$work/pip-tool/bin/pip" --version
-  "$work/pip-tool/bin/pip" --python "$dest/venv/bin/python" install --quiet --no-cache-dir --no-compile \
-    --disable-pip-version-check --require-hashes --no-deps -r "$work/$lock"
-  "$work/pip-tool/bin/pip" --python "$dest/venv/bin/python" check
+  pipi=(hermetic "$tool" -m pip --python "$dest/venv/bin/python")
+  "${pipi[@]}" install --quiet --no-compile --require-hashes --no-deps --only-binary :all: -r "$work/binary.lock"
+  "${pipi[@]}" install --quiet --no-compile --require-hashes --no-deps --only-binary :all: --no-index \
+    --find-links "$work/wheels" -r "$work/built.lock"
+  "${pipi[@]}" check
   # Bytecode kept: compiled once here, checked-hash like backend/ (valid after
   # the archive normalises mtimes; nothing is written at runtime), listed in the
   # manifest. The interpreter's own stdlib comes from the host's python3.12.
@@ -107,13 +160,27 @@ else
   # carries no absolute links (safe to extract with any tar).
   "$python" -m venv --copies "$dest/venv"
   if command -v uv >/dev/null 2>&1; then
-    uv pip install --quiet --python "$dest/venv/bin/python" --require-hashes --no-deps \
-      --index-strategy unsafe-best-match -r "$work/$lock"
+    # --no-build: wheels only (uv's own isolated build env is never used; for a
+    # --copies venv it would even pick /usr/bin/python as the build interpreter).
+    hermetic uv pip install --quiet --no-cache --no-config --no-build --python "$dest/venv/bin/python" --require-hashes \
+      --no-deps --index-strategy unsafe-best-match -r "$work/binary.lock"
+    hermetic uv pip install --quiet --no-cache --no-config --no-build --python "$dest/venv/bin/python" --require-hashes \
+      --no-deps --no-index --find-links "$work/wheels" -r "$work/built.lock"
   else
-    "$dest/venv/bin/pip" install --quiet --require-hashes --no-deps -r "$work/$lock"
+    pipi=(hermetic "$tool" -m pip --python "$dest/venv/bin/python")
+    "${pipi[@]}" install --quiet --require-hashes --no-deps --only-binary :all: -r "$work/binary.lock"
+    "${pipi[@]}" install --quiet --require-hashes --no-deps --only-binary :all: --no-index \
+      --find-links "$work/wheels" -r "$work/built.lock"
   fi
   PYTHONDONTWRITEBYTECODE=1 "$dest/venv/bin/python" -m pip check >/dev/null 2>&1 || PYTHONDONTWRITEBYTECODE=1 "$dest/venv/bin/python" -c 'import importlib.metadata as m; print("installed", len(list(m.distributions())), "distributions")'
 fi
+if compgen -G "$dest/venv/lib/python3.12/site-packages/*.dist-info/direct_url.json" >/dev/null; then
+  echo "a direct_url.json (build path) would end up in the release" >&2; exit 2
+fi
+# Nothing was cached: the hermetic HOME holds no pip or uv cache.
+for c in "$bhome/.cache/pip" "$bhome/.cache/uv"; do
+  [ ! -e "$c" ] || { echo "a build cache was written ($c)" >&2; exit 2; }
+done
 
 echo "[4/5] provenance"
 (cd "$dest/backend" && SOURCE_DATE_EPOCH="$epoch" "$dest/venv/bin/python" -m compileall -q --invalidation-mode checked-hash . >/dev/null)
