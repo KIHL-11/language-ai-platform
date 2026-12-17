@@ -13,6 +13,18 @@ source the bootstrap installs (E12). It runs with the system interpreter
   attest-check <release.tar.gz> --bundle <attestation.jsonl>
       F1 only (no unpack). Prints the attested commit.
   check <release-dir>          verified record + full manifest re-check (F3/F5)
+  reverify <release-dir> <release.tar.gz> --bundle <attestation.jsonl>
+      root only: F1 again under the INSTALLED policy for an existing release
+      (whose directory is immutable, so install refuses it), checks that the
+      directory is the content of that signed tarball (RELEASE.json and the
+      full manifest) and rewrites its verified record (D-1: after a policy
+      change, or a release left without a record)
+  restamp <new-policy.json> <release-dir>...
+      lap-install-host --upgrade-tools, BEFORE it installs a new policy: each
+      release must pass check under the installed policy, its gh-verified
+      attestation facts (source ref, signer) must satisfy the new formal policy
+      and its tree the new policy's link rules; writes <record>.json.next bound
+      to the new policy's digest (all or nothing; the caller moves them in)
   gate <release-dir> [--allow-downgrade --reason TEXT]   F7 release_index gate
       (check, gate and record-activation outside test mode: formal policy and
       production records only - test_mode false, same policy_sha256, no variant)
@@ -598,6 +610,11 @@ def release_dir(path: str, releases: str = RELEASES_DIR) -> str:
     return real
 
 
+POLICY_CHANGED = ("was verified under another trust policy than the one installed now "
+                  "(lap-verify-release reverify <release> <tarball> --bundle <bundle>; "
+                  "lap-install-host --upgrade-tools re-stamps current and previous)")
+
+
 def record_problem(rec: dict, rid: str, policy_sha256: str) -> str:
     """Outside test mode only production records count (m-2): verified with
     test mode off, under the policy file installed now, for a plain commit id.
@@ -606,7 +623,7 @@ def record_problem(rec: dict, rid: str, policy_sha256: str) -> str:
     if rec.get("test_mode") is not False:
         return "was verified in test mode (or the record predates the test_mode field)"
     if rec.get("policy_sha256") != policy_sha256:
-        return "was verified under another trust policy than the one installed now (re-verify it)"
+        return POLICY_CHANGED
     if not _COMMIT.fullmatch(rid):
         return "has a harness variant id"
     return ""
@@ -632,11 +649,16 @@ def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
         trusted_path(rec_file)
         trusted_path(rel)
     rec = json.load(open(rec_file, encoding="utf-8"))
+    current_sha = sha256_file(POLICY_PATH) if policy_sha256 is None else policy_sha256
     if not test:
         lint_policy(policy, allow_test_refs=False)
-        problem = record_problem(rec, rid, sha256_file(POLICY_PATH) if policy_sha256 is None else policy_sha256)
+        problem = record_problem(rec, rid, current_sha)
         if problem:
             raise Refused(f"{rid} {problem}; refused outside test mode")
+    # The record is bound to the installed policy file in test mode too, so the
+    # harness sees exactly what a policy change does on a host (D-1).
+    if rec.get("policy_sha256") != current_sha:
+        raise Refused(f"{rid} {POLICY_CHANGED}")
     if full:
         info = verify_tree(rel, policy=policy, release_id=rid)
     else:
@@ -648,6 +670,102 @@ def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
             or rec.get("release_json_sha256") != sha256_file(os.path.join(rel, RELEASE_JSON))):
         raise Refused(f"{rid} does not match its verified record")
     return {**info, "record": rec}
+
+
+def make_record(att: dict, release: str, *, test: bool, policy_path: str) -> dict:
+    info = json.load(open(os.path.join(release, RELEASE_JSON), encoding="utf-8"))
+    return {**att, "release_id": info["release_id"], "release_index": info["release_index"],
+            "manifest_sha256": info["manifest_sha256"],
+            "release_json_sha256": sha256_file(os.path.join(release, RELEASE_JSON)),
+            "policy_sha256": sha256_file(policy_path), "test_mode": test,
+            "verified_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+
+
+def reverify_release(path: str, tgz: str, att: dict, *, policy: dict, test: bool, state_dir: str = STATE_DIR,
+                     releases: str = RELEASES_DIR, policy_path: str = POLICY_PATH, check_owner: bool = True) -> dict:
+    """D-1: `att` is the F1 result for `tgz` under the INSTALLED policy. The
+    existing directory must be exactly that tarball's release: same archive root
+    (the attested commit, a variant only in test mode, the same member rules as
+    install), its RELEASE.json byte-identical to the signed one, and the full
+    manifest check. Then the record is rewritten under the installed policy."""
+    rel = release_dir(path, releases)
+    rid = os.path.basename(rel)
+    if check_owner:
+        trusted_path(rel)
+    with tarfile.open(tgz, "r:gz") as tf:
+        members = tf.getmembers()
+        top = inspect_members(members, commit=att["commit"], test=test, policy=policy)
+        if top != rid:
+            raise Refused(f"the tarball is release {top}, not {rid}")
+        m = next((m for m in members if m.name == f"{top}/{RELEASE_JSON}"), None)
+        if m is None or not m.isreg():
+            raise Refused("the tarball has no regular RELEASE.json")
+        signed = hashlib.sha256(tf.extractfile(m).read()).hexdigest()
+    info = verify_tree(rel, policy=policy, release_id=rid)
+    if sha256_file(os.path.join(rel, RELEASE_JSON)) != signed:
+        raise Refused(f"{rid} is not the content of this signed tarball (RELEASE.json differs)")
+    if info["commit"] != att["commit"]:
+        raise Refused(f"RELEASE.json commit {info['commit']} != attested commit {att['commit']}")
+    old = {}
+    try:
+        old = json.load(open(record_path(state_dir, rid), encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    rec = make_record(att, rel, test=test, policy_path=policy_path)
+    os.makedirs(os.path.join(state_dir, "verified"), mode=0o755, exist_ok=True)
+    write_atomic(record_path(state_dir, rid), json.dumps(rec, indent=2, sort_keys=True) + "\n")
+    audit(state_dir, "REVERIFIED", release=rid, source_ref=att["source_ref"], digest=att["digest"], test_mode=test,
+          policy_sha256=rec["policy_sha256"], previous_policy_sha256=old.get("policy_sha256", ""))
+    return rec
+
+
+def restamp(new_policy_path: str, paths: list, *, state_dir: str = STATE_DIR, releases: str = RELEASES_DIR,
+            policy_path: str = POLICY_PATH, test: bool | None = None, check_owner: bool = True) -> list:
+    """D-1, for --upgrade-tools: re-bind the records of `paths` to a new policy
+    BEFORE it is installed. Nothing is written unless every release passes:
+    check under the installed policy (full tree), the new policy is formal, the
+    attestation facts gh verified at install (source ref, signer) satisfy it
+    (outside test mode; in test mode records are not production records
+    anyway), and the tree passes the new policy's link rules. Returns
+    [(record file, new record)]; the caller writes them (write_restamped)."""
+    test = test_mode() if test is None else test
+    with open(new_policy_path, encoding="utf-8") as f:
+        new_policy = lint_policy(json.load(f), allow_test_refs=False)
+    new_sha = sha256_file(new_policy_path)
+    current = load_policy(policy_path, for_signature=False, test=test, check_owner=check_owner)
+    current_sha = sha256_file(policy_path)
+    out, seen = [], set()
+    for path in paths:
+        rel = release_dir(path, releases)
+        if rel in seen:
+            continue
+        seen.add(rel)
+        rid = os.path.basename(rel)
+        rec = check_release(rel, policy=current, state_dir=state_dir, releases=releases, check_owner=check_owner,
+                            test=test, policy_sha256=current_sha)["record"]
+        if not test:
+            ref = rec.get("source_ref", "")
+            if not any(fnmatch.fnmatchcase(ref, p) for p in new_policy["source_refs"]):
+                raise Refused(f"{rid}: attested source ref {ref!r} is not trusted by the new policy")
+            if rec.get("signer") != f"https://github.com/{new_policy['signer_workflow']}@{ref}":
+                raise Refused(f"{rid}: attested signer {rec.get('signer')!r} does not match the new policy")
+        verify_tree(rel, policy=new_policy, release_id=rid)
+        new = {**rec, "policy_sha256": new_sha, "restamped_from_policy_sha256": rec.get("policy_sha256", ""),
+               "restamped_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+        new.pop("record", None)
+        out.append((record_path(state_dir, rid), new))
+    return out
+
+
+def write_restamped(staged: list, state_dir: str = STATE_DIR) -> list:
+    files = []
+    for rec_file, rec in staged:
+        write_atomic(rec_file + ".next", json.dumps(rec, indent=2, sort_keys=True) + "\n")
+        files.append(rec_file + ".next")
+    for rec_file, rec in staged:
+        audit(state_dir, "RESTAMPED", release=os.path.basename(rec_file)[:-len(".json")],
+              policy_sha256=rec["policy_sha256"], previous_policy_sha256=rec["restamped_from_policy_sha256"])
+    return files
 
 
 def gate(info: dict, *, state_dir: str, allow_downgrade: bool, reason: str) -> None:
@@ -888,17 +1006,41 @@ def main(argv: list) -> int:
             finally:
                 for p in (tgz, bundle):
                     os.unlink(p)
-            info = json.load(open(os.path.join(target, RELEASE_JSON), encoding="utf-8"))
-            rec = {**att, "release_id": info["release_id"], "release_index": info["release_index"],
-                   "manifest_sha256": info["manifest_sha256"],
-                   "release_json_sha256": sha256_file(os.path.join(target, RELEASE_JSON)),
-                   "policy_sha256": sha256_file(POLICY_PATH), "test_mode": test,
-                   "verified_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+            rec = make_record(att, target, test=test, policy_path=POLICY_PATH)
+            info = rec
             os.makedirs(os.path.join(STATE_DIR, "verified"), mode=0o755, exist_ok=True)
             write_atomic(record_path(STATE_DIR, info["release_id"]), json.dumps(rec, indent=2, sort_keys=True) + "\n")
             audit(STATE_DIR, "VERIFIED", release=info["release_id"], source_ref=att["source_ref"],
                   digest=att["digest"], test_mode=test)
             print(target)
+            return 0
+        if cmd == "reverify":
+            if len(args) != 4 or args[2] != "--bundle":
+                raise SystemExit("usage: lap-verify-release reverify <release-dir> <tgz> --bundle <bundle>")
+            if os.geteuid() != 0:
+                raise Refused("reverify must run as root")
+            test = test_mode()
+            policy = load_policy(for_signature=True, test=test)
+            trusted_root = TRUSTED_ROOT_PATH if os.path.exists(TRUSTED_ROOT_PATH) else None
+            if trusted_root:
+                trusted_path(trusted_root)
+            incoming = os.path.join(STATE_DIR, "incoming")
+            suffix = bundle_suffix(args[3])
+            tgz = _private_copy(args[1], incoming, ".tar.gz")
+            bundle = _private_copy(args[3], incoming, suffix)
+            try:
+                att = verify_signature(tgz, bundle, policy, trusted_root)
+                rec = reverify_release(args[0], tgz, att, policy=policy, test=test)
+            finally:
+                for p in (tgz, bundle):
+                    os.unlink(p)
+            print(f"REVERIFIED {rec['release_id']} under policy {rec['policy_sha256'][:12]}")
+            return 0
+        if cmd == "restamp":
+            if len(args) < 2:
+                raise SystemExit("usage: lap-verify-release restamp <new-policy.json> <release-dir>...")
+            for f in write_restamped(restamp(args[0], args[1:])):
+                print(f)
             return 0
         if cmd == "check":
             info = check_release(args[0], policy=load_policy(for_signature=False))

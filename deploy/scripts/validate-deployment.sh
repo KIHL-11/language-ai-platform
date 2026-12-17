@@ -550,6 +550,7 @@ PY
   # m-3: --upgrade-tools passes the same downgrade gate as activation. The
   # activation above left min_release_index at the base release's index.
   t0_before="$("$V" hash-t0)"
+  rm -rf "$work/verified.before-m3"; cp -a /var/lib/lap-trust/verified "$work/verified.before-m3"
   upgrade_gate_holds() { local out; out="$("$sbin/lap-install-host" --upgrade-tools "$older" 2>&1)" && return 1
     printf 'upgrade-tools older: %s\n' "$(grep -m1 REFUSED <<<"$out")" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
     grep -q "downgrade refused" <<<"$out" && [ "$("$V" hash-t0)" = "$t0_before" ]; }
@@ -569,9 +570,11 @@ PY
   install -o root -g root -m 0755 "$work/mut-upgrade-no-gate" "$sbin/lap-install-host"
   check "MUTATION: the m-3 test detects an --upgrade-tools without the downgrade gate" detects upgrade_gate_holds
   # (the mutant really upgraded: the older release's tools are byte-identical,
-  # its policy is the formal one; put the T0 copy and the harness policy back)
+  # its policy is the formal one, current/previous/older were re-stamped; put
+  # the T0 copy, the harness policy and the records back)
   restore_t0() { install -o root -g root -m 0755 "$work/lap-install-host.t0" "$sbin/lap-install-host"
     install -o root -g root -m 0644 "$work/policy.in-test-mode.json" /etc/language-ai/trust/policy.json
+    rm -rf /var/lib/lap-trust/verified; cp -a "$work/verified.before-m3" /var/lib/lap-trust/verified  # re-stamped by the upgrade (D-1)
     "$V" hash-t0 > /var/lib/lap-trust/t0.sha256; }
   restore_t0
   check "T0 lap-install-host and the harness policy restored after the mutation check" bash -c "[ \"\$('$V' hash-t0)\" = \"\$1\" ]" _ "$t0_before"
@@ -649,8 +652,63 @@ check "healthy again on the original media volume" wait_healthy
 me4=$(curl_s -b "$jar" "$origin/api/account/me")
 check "session still valid after the media scenarios" grep -q '"user_id"' <<<"$me4"
 
+# ------------------------- release integrity: policy change (review D-1)
+# Verified records are bound to the installed policy file, in test mode too.
+# A byte change of the policy (here: the same content, reformatted) must leave
+# no record silently usable, and the two explicit ways back must work:
+# reverify (F1 again + full tree check on the existing release) and the
+# re-stamping in --upgrade-tools.
+prev_rel="$(readlink -f /opt/language-ai/previous)"
+tgz_of() { local id; id="$(basename "$1")"; if [ "$id" = "$sha" ]; then echo "$tarball"; else variant_tgz "${id#"$sha"-}"; fi; }
+python3 -I - /etc/language-ai/trust/policy.json "$work/policy.reformatted.json" <<'PY'
+import json, sys
+with open(sys.argv[2], "w") as f:
+    json.dump(json.load(open(sys.argv[1])), f, indent=4, sort_keys=True)
+    f.write("\n")
+PY
+install -o root -g root -m 0644 "$work/policy.reformatted.json" /etc/language-ai/trust/policy.json
+"$V" hash-t0 > /var/lib/lap-trust/t0.sha256
+d1_broken() { local out; out="$("$V" check "$rel" 2>&1)" && return 1
+  printf 'policy reformatted: %s\n' "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
+  grep -q 'another trust policy' <<<"$out" && ! "$V" check "$prev_rel" >/dev/null 2>&1; }
+check "D-1 reproduced: after a byte change of the installed policy, current and previous fail check (a rollback would be refused)" d1_broken
+check "D-1: install cannot re-verify an existing release (immutable releases)" rejected "$tarball" "$bundle" "already exists"
+reverify_ok() { local out; out="$("$V" reverify "$1" "$(tgz_of "$1")" --bundle "$bundle" 2>&1)"
+  printf 'reverify %s: %s\n' "$(basename "$1")" "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
+  grep -q "^REVERIFIED $(basename "$1") " <<<"$out" && "$V" check "$1" >/dev/null; }
+check "D-1 fix: reverify (signature under the installed policy, tarball = directory, full tree) re-binds the current release" reverify_ok "$rel"
+check "D-1 fix: reverify re-binds the previous release ($(basename "$prev_rel"))" reverify_ok "$prev_rel"
+check "reverify refuses a signed tarball of another release; record unchanged" bash -c "r=/var/lib/lap-trust/verified/$sha.json; b=\$(sha256sum < \$r); ! '$V' reverify '$rel' '$(variant_tgz older)' --bundle '$bundle' && [ \"\$(sha256sum < \$r)\" = \"\$b\" ]"
+check "reverify is audited (REVERIFIED)" grep -q '"event": "REVERIFIED"' /var/lib/lap-trust/audit.log
+# --upgrade-tools changes the policy bytes here (harness-only -> formal). A
+# mutant lap-install-host without the re-stamping (harness only, installed for
+# this one check, then the T0 copy, policy and records are put back) shows what
+# D-1 did to rollback; the real one keeps current and previous verifiable.
+python3 -I - "$sbin/lap-install-host" "$work/mut-upgrade-no-restamp" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines(keepends=True)
+hits = [i for i, l in enumerate(lines) if l.startswith('  staged="$("$verify" restamp ')]
+assert len(hits) == 1
+del lines[hits[0]]
+open(sys.argv[2], "w").write("".join(lines))
+PY
+install -o root -g root -m 0755 "$sbin/lap-install-host" "$work/lap-install-host.t0"
+install -o root -g root -m 0644 /etc/language-ai/trust/policy.json "$work/policy.before-d1.json"
+rm -rf "$work/verified.before-d1"; cp -a /var/lib/lap-trust/verified "$work/verified.before-d1"
+t0_before_d1="$("$V" hash-t0)"
+upgrade_keeps_rollback() { "$sbin/lap-install-host" --upgrade-tools "$rel" > "$logdir/upgrade-tools.log" 2>&1 \
+  && "$V" check "$rel" >/dev/null 2>&1 && "$V" check "$prev_rel" >/dev/null 2>&1; }
+install -o root -g root -m 0755 "$work/mut-upgrade-no-restamp" "$sbin/lap-install-host"
+check "MUTATION: the D-1 test detects an --upgrade-tools that does not re-stamp current/previous" detects upgrade_keeps_rollback
+install -o root -g root -m 0755 "$work/lap-install-host.t0" "$sbin/lap-install-host"
+install -o root -g root -m 0644 "$work/policy.before-d1.json" /etc/language-ai/trust/policy.json
+rm -rf /var/lib/lap-trust/verified; cp -a "$work/verified.before-d1" /var/lib/lap-trust/verified
+"$V" hash-t0 > /var/lib/lap-trust/t0.sha256
+check "T0, policy and records restored after the D-1 mutation check" bash -c "[ \"\$('$V' hash-t0)\" = \"\$1\" ] && '$V' check '$rel' >/dev/null" _ "$t0_before_d1"
+
 # --------------------------------- release integrity: T0 upgrade and production lint
-check "--upgrade-tools from the verified release (formal policy) replaces T0 and records the hashes" bash -c "'$sbin/lap-install-host' --upgrade-tools '$rel' > '$logdir/upgrade-tools.log' 2>&1 && '$V' lint-policy --formal /etc/language-ai/trust/policy.json && [ \"\$(cat /var/lib/lap-trust/t0.sha256)\" = \"\$('$V' hash-t0)\" ] && grep -q T0_UPGRADED /var/lib/lap-trust/audit.log"
+check "--upgrade-tools from the verified release (formal policy) re-stamps current and previous (D-1); both still pass check" upgrade_keeps_rollback
+check "--upgrade-tools replaced T0 with the formal policy, recorded the hashes and audited the re-stamping" bash -c "'$V' lint-policy --formal /etc/language-ai/trust/policy.json && [ \"\$(cat /var/lib/lap-trust/t0.sha256)\" = \"\$('$V' hash-t0)\" ] && grep -q T0_UPGRADED /var/lib/lap-trust/audit.log && grep -q '\"event\": \"RESTAMPED\"' /var/lib/lap-trust/audit.log"
 check "T0 still root:root 0755 after the upgrade" t0_ok
 if [ "$mode" = systemd ]; then
   check "production lint fails while the test-mode marker exists (F8)" bash -c "! '$sbin/lap-install-host' --production-lint"
@@ -660,7 +718,9 @@ if [ "$mode" = systemd ]; then
     grep -m2 'verified record' <<<"$out" | sed 's/^/  sec07| /' >&3
     grep -q 'verified record .*test mode' <<<"$out"; }
   check "production lint fails while records verified in test mode exist (m-2)" lint_names_records
-  # Re-purposing a test host: its test-mode records go (releases can be re-verified).
+  # Re-purposing a test host: its test-mode records go. (They cannot become
+  # production records: reverify outside test mode needs a formal attestation,
+  # restamp keeps test_mode. The policy-change path is tested above, D-1.)
   rm -f /var/lib/lap-trust/verified/*.json
   check "production lint passes: no test mode, formal policy, T0 unchanged, units lint-clean, no drop-ins, no test-mode records" "$sbin/lap-install-host" --production-lint
 fi

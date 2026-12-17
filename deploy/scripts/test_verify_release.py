@@ -117,7 +117,8 @@ def write_record(state, root, rid, **over):
     rec = {"commit": info["commit"], "release_id": rid, "manifest_sha256": info["manifest_sha256"],
            "release_index": info["release_index"],
            "release_json_sha256": V.sha256_file(os.path.join(root, V.RELEASE_JSON)),
-           "policy_sha256": POLICY_SHA, "test_mode": False}
+           "policy_sha256": POLICY_SHA, "test_mode": False, "source_ref": "refs/heads/main",
+           "signer": f"https://github.com/{POLICY['signer_workflow']}@refs/heads/main", "digest": "d" * 64}
     rec.update(over)
     with open(V.record_path(state, rid), "w") as f:
         json.dump(rec, f)
@@ -345,6 +346,12 @@ class Unpack(unittest.TestCase):
         V.inspect_members(self.abs_hop(("venv/l2", "l"), ("deploy/py", "../venv/l"), ("deploy/py2", "../venv/l2")),
                           commit=COMMIT, test=False, policy=POLICY)
 
+    def test_member_below_a_top_level_symlink(self):
+        # review D-4 (N7): the first path component below the archive root
+        top = COMMIT
+        self.refused([ti(top, tarfile.DIRTYPE, 0o755), ti(f"{top}/deploy", tarfile.DIRTYPE, 0o755),
+                      ti(f"{top}/frontend", tarfile.SYMTYPE, link="deploy"), ti(f"{top}/frontend/x")], "below the symlink 'frontend'")
+
     def test_member_below_a_symlink_declared_later(self):
         top = COMMIT
         self.refused(good_members() + [ti(f"{top}/backend/x/evil"), ti(f"{top}/backend/x", tarfile.SYMTYPE, link="../deploy")],
@@ -507,6 +514,18 @@ class Manifest(unittest.TestCase):
         # an absolute link that is not the exact allowlisted one
         os.symlink("/etc", os.path.join(self.root, "venv/bin/etc"))
         self.assertEqual(len(V.realpath_escapes(self.root, {**links, "venv/bin/etc": "/etc"}, allowed)), 1)
+        # D-3 (N20): only the interpreter itself is exempt, not other system paths
+        os.symlink("/usr/lib", os.path.join(self.root, "venv/bin/usrlib"))
+        self.assertEqual(len(V.realpath_escapes(self.root, {**links, "venv/bin/usrlib": "/usr/lib"}, allowed)), 1)
+
+    def test_realpath_backstop_sibling_with_the_same_prefix(self):
+        # D-3 (N5): <root>-evil next to <root> is outside, although it starts with <root>
+        sibling = self.root + "-evil"
+        os.makedirs(sibling)
+        os.symlink(f"../../../{os.path.basename(sibling)}", os.path.join(self.root, "venv/lib/sib"))
+        bad = V.realpath_escapes(self.root, {"venv/lib/sib": f"../../../{os.path.basename(sibling)}"}, V.allowed_abs_links(POLICY))
+        self.assertEqual(len(bad), 1)
+        self.assertIn("-evil", bad[0])
 
     def test_arch_release_id_and_top_files_checked(self):
         # m-1 (R30, R31, R33)
@@ -616,17 +635,22 @@ class Manifest(unittest.TestCase):
             return V.check_release(root, policy=policy, state_dir=state, releases=self.d.name, check_owner=False,
                                    test=test, policy_sha256=POLICY_SHA, full=full)
         cases = (
-            (self.root, {"test_mode": True}, "verified in test mode"),
-            (self.root, {"test_mode": None}, "verified in test mode"),
-            (self.root, {"policy_sha256": "e" * 64}, "another trust policy"),
-            (variant, {}, "harness variant id"),
+            (self.root, {"test_mode": True}, "verified in test mode", True),
+            (self.root, {"test_mode": None}, "verified in test mode", True),
+            # D-1: bound to the installed policy file in test mode too
+            (self.root, {"policy_sha256": "e" * 64}, "another trust policy", False),
+            (variant, {}, "harness variant id", True),
         )
-        for root, over, pattern in cases:
+        for root, over, pattern, ok_in_test_mode in cases:
             write_record(state, root, os.path.basename(root), **over)
             for full in (True, False):
                 with self.assertRaisesRegex(V.Refused, pattern, msg=f"{over} full={full}"):
                     chk(root, test=False, full=full)
-                chk(root, test=True, full=full)  # the CI harness keeps working in test mode
+                if ok_in_test_mode:
+                    chk(root, test=True, full=full)  # the CI harness keeps working in test mode
+                else:
+                    with self.assertRaisesRegex(V.Refused, pattern, msg=f"{over} full={full} test mode"):
+                        chk(root, test=True, full=full)
         write_record(state, self.root, COMMIT)
         chk(self.root, test=False)
         harness = {**POLICY, "source_refs": ["refs/pull/106/merge"]}
@@ -723,6 +747,141 @@ class ProductionLint(unittest.TestCase):
             finally:
                 for n, v in saved.items():
                     setattr(V, n, v)
+
+
+class PolicyChange(unittest.TestCase):
+    """D-1: records are bound to the installed policy file. A byte change makes
+    every record unusable (fail closed); `reverify` and `restamp` are the two
+    explicit, checked ways back - never a silent acceptance of old records."""
+    def setUp(self):
+        import hashlib
+        self.d = tempfile.TemporaryDirectory()
+        d = self.d.name
+        self.releases = os.path.join(d, "releases"); os.makedirs(self.releases)
+        self.state = os.path.join(d, "state"); os.makedirs(os.path.join(self.state, "verified"))
+        self.tgz = tarball(make_release(os.path.join(d, "src")), os.path.join(d, "r.tar.gz"))
+        self.root = V.safe_unpack(self.tgz, self.releases, commit=COMMIT, test=False, policy=POLICY)
+        pol = json.load(open(os.path.join(REPO, "deploy/host/trust/policy.json")))
+        self.old = self.policy_file("old", pol, indent=2)
+        self.new = self.policy_file("new", pol, indent=4)  # same content, other bytes
+        write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old))
+        self.att = {"commit": COMMIT, "source_ref": "refs/heads/main", "run": "",
+                    "signer": f"https://github.com/{POLICY['signer_workflow']}@refs/heads/main",
+                    "digest": hashlib.sha256(open(self.tgz, "rb").read()).hexdigest()}
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def policy_file(self, name, pol, indent=2):
+        path = os.path.join(self.d.name, f"policy-{name}.json")
+        with open(path, "w") as f:
+            json.dump(pol, f, indent=indent, sort_keys=True)
+        return path
+
+    def chk(self, policy_path, root=None, test=False, full=True):
+        return V.check_release(root or self.root, policy=POLICY, state_dir=self.state, releases=self.releases,
+                               check_owner=False, test=test, full=full, policy_sha256=V.sha256_file(policy_path))
+
+    def reverify(self, tgz=None, att=None, test=False, root=None, policy_path=None):
+        return V.reverify_release(root or self.root, tgz or self.tgz, att or self.att, policy=POLICY, test=test,
+                                  state_dir=self.state, releases=self.releases, policy_path=policy_path or self.new,
+                                  check_owner=False)
+
+    def record(self, rid=COMMIT):
+        return open(V.record_path(self.state, rid)).read()
+
+    def test_policy_byte_change_invalidates_records_in_and_outside_test_mode(self):
+        self.chk(self.old)
+        for test in (False, True):
+            for full in (True, False):
+                with self.assertRaisesRegex(V.Refused, "another trust policy", msg=f"test={test} full={full}"):
+                    self.chk(self.new, test=test, full=full)
+        with self.assertRaisesRegex(V.Refused, "already exists"):  # install cannot re-verify
+            V.safe_unpack(self.tgz, self.releases, commit=COMMIT, test=False, policy=POLICY)
+
+    def test_reverify_rebinds_the_existing_release(self):
+        rec = self.reverify()
+        self.assertEqual(rec["policy_sha256"], V.sha256_file(self.new))
+        self.assertIs(rec["test_mode"], False)
+        self.chk(self.new)
+        self.assertIn("REVERIFIED", open(os.path.join(self.state, "audit.log")).read())
+        # also for a release left without a record (crash between rename and record)
+        os.unlink(V.record_path(self.state, COMMIT))
+        self.reverify()
+        self.chk(self.new)
+
+    def test_reverify_refuses_a_changed_directory(self):
+        before = self.record()
+        with open(os.path.join(self.root, "backend/app.py"), "a") as f:
+            f.write("# evil\n")
+        with self.assertRaisesRegex(V.Refused, "MANIFEST"):
+            self.reverify()
+        self.assertEqual(self.record(), before)
+
+    def test_reverify_refuses_another_tarball(self):
+        before = self.record()
+        d = os.path.join(self.d.name, "other")
+        other = tarball(make_release(d, index=101), os.path.join(self.d.name, "other.tar.gz"))  # same commit, other build
+        with self.assertRaisesRegex(V.Refused, "RELEASE.json differs"):
+            self.reverify(tgz=other)
+        variant = tarball(make_release(os.path.join(self.d.name, "v"), rid=COMMIT + "-tools"), os.path.join(self.d.name, "v.tar.gz"))
+        with self.assertRaisesRegex(V.Refused, "not the attested commit"):  # variant outside test mode
+            self.reverify(tgz=variant)
+        with self.assertRaisesRegex(V.Refused, f"is release {COMMIT}-tools, not {COMMIT}"):
+            self.reverify(tgz=variant, test=True)
+        with self.assertRaisesRegex(V.Refused, "not the attested commit"):
+            self.reverify(att={**self.att, "commit": "b" * 40})
+        self.assertEqual(self.record(), before)
+
+    def restamp(self, paths, new=None, test=False):
+        return V.restamp(new or self.new, paths, state_dir=self.state, releases=self.releases, policy_path=self.old,
+                         test=test, check_owner=False)
+
+    def test_restamp_rebinds_before_the_policy_swap(self):
+        staged = self.restamp([self.root, self.root])
+        self.assertEqual(len(staged), 1)
+        files = V.write_restamped(staged, self.state)
+        self.assertEqual(files, [V.record_path(self.state, COMMIT) + ".next"])
+        self.chk(self.old)  # nothing changed until the caller moves the records in
+        os.replace(files[0], files[0][:-len(".next")])
+        self.chk(self.new)
+        rec = json.loads(self.record())
+        self.assertEqual(rec["restamped_from_policy_sha256"], V.sha256_file(self.old))
+        self.assertIs(rec["test_mode"], False)
+        self.assertIn("RESTAMPED", open(os.path.join(self.state, "audit.log")).read())
+
+    def test_restamp_is_all_or_nothing_and_never_accepts_a_bad_record(self):
+        other = make_release(self.releases, rid="b" * 40, commit="b" * 40)
+        write_record(self.state, other, "b" * 40, policy_sha256="e" * 64)  # not valid under the installed policy
+        with self.assertRaisesRegex(V.Refused, "another trust policy"):
+            self.restamp([self.root, other])
+        write_record(self.state, other, "b" * 40, policy_sha256=V.sha256_file(self.old), test_mode=True)
+        with self.assertRaisesRegex(V.Refused, "verified in test mode"):
+            self.restamp([self.root, other])  # a test-mode record is never promoted
+        self.assertFalse(any(n.endswith(".next") for n in os.listdir(os.path.join(self.state, "verified"))))
+
+    def test_restamp_reevaluates_the_attestation_and_links_under_the_new_policy(self):
+        pol = json.load(open(self.new))
+        tags_only = self.policy_file("tags", {**pol, "source_refs": ["refs/tags/v*"]})
+        with self.assertRaisesRegex(V.Refused, "not trusted by the new policy"):
+            self.restamp([self.root], new=tags_only)
+        write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old), test_mode=True)
+        self.restamp([self.root], new=tags_only, test=True)  # test-mode records are not production records anyway
+        write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old),
+                     signer=f"https://github.com/{POLICY['signer_workflow']}@refs/heads/other")
+        with self.assertRaisesRegex(V.Refused, "signer"):
+            self.restamp([self.root])
+        write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old))
+        with self.assertRaisesRegex(V.Refused, "non-formal source refs"):
+            self.restamp([self.root], new=self.policy_file("harness", {**pol, "source_refs": ["refs/pull/1/merge"]}))
+        # the tree under the new policy's link rules
+        os.symlink("/usr/bin/python3.12", os.path.join(self.root, "venv/bin/python3"))
+        rewrite_manifest(self.root)
+        write_record(self.state, self.root, COMMIT, policy_sha256=V.sha256_file(self.old))
+        self.restamp([self.root])
+        local = self.policy_file("local", {**pol, "python_symlink_targets": ["/usr/local/bin/python3.12"]})
+        with self.assertRaisesRegex(V.Refused, "escapes"):
+            self.restamp([self.root], new=local)
 
 
 class Bootstrap(unittest.TestCase):
