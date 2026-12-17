@@ -197,3 +197,11 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 计数：91 OK；103/103；lockfile 11 OK；uv-pins 8 OK；复审员脚本 46/48、20/20、10/10，重定位副本 22/24、15/16（存活声称等价）。
 - 未验证：`check_owner=True` 分支的单元测试；setup-uv 拒绝错误 checksum 的负面 CI 运行。
 - 增量复审 59056b9..7851545 进行中。
+
+## 增量复审 59056b9..7851545 — APPROVE-WITH-NITS（2026-12-17）
+
+- 报告：`reviews/REVIEW-106-delta-7851545.md`。0 BLOCKER / 0 MAJOR / 1 MINOR。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN；R-1 仍阻塞真实激活。
+- RESOLVED：uv 校验和（setup-uv 固定 SHA 下下载后先校验、不符即失败；CI 日志确认实际下载而非工具缓存）；N-a5；N-a6；锁定检查 nit。复审员同意 A2/A13/B7 为等价变异。
+- 新 U-1 MINOR：`check-uv-pins.py` 在矩阵某项缺少 `uv_sha256` 时仍通过，该项会无校验安装 uv（setup-uv 收到空 checksum 时静默跳过）。另有若干检查器盲点 NIT（当前均不存在）；`--production-lint` 未提示隔离目录中的文件（NIT）。
+- 测试缺口：`check_owner=True` 分支（C1、C8 存活；复审员 ownerprobe.py 可杀 C1）；`*.yaml` 未测。
+- 计数：91 OK；103/103；11 OK；8 OK；run/run2/run3 46/48、20/20、10/10；run5b/run6b 22/24、15/16；run8 10/14；CI 34/34；VM ×4 150/0。
