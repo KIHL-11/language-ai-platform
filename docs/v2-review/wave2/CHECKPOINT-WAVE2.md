@@ -112,3 +112,14 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - MINOR：m-1 15 个真实测试缺口（复审员 48 个变异 27 杀死，6 个等价/冗余）；m-2 测试模式下验证的记录在关闭测试模式后仍可激活；m-3 `--upgrade-tools` 无降级门；m-4 unit lint 未限制 `OnFailure=`/`AmbientCapabilities=` 等；m-5 bootstrap 用发布自带验证器检查策略。NIT 2 个。
 - 计数复现：41 OK；25/25；REPRODUCED/FIXED；CI Release + deployment 两架构 124/0。Lockfiles 失败确认仅 76 行 `# via` 注释，无 pin/hash 变化。
 - 下一步：Lane A 修复 F-1（两跳单元测试 + VM 恶意包）、m-2、m-3、补测试；R-1 由 Owner 决定。SEC-07 保持 OPEN。
+
+## #106 修复与增量复审 @448c8b9 — APPROVE-WITH-NITS（代码）（2026-12-17）
+
+- 修复提交 `448c8b9e9857790e4e496bdb6fe52a0fcdf01b77`（TREE `6cc4720a1df47dbffff23ed265b4cb47a0a67b5a`，父 d9ad2c4），签名 verified（协调者复核）。CI 25/26，Release + deployment 两架构 135/0；唯一失败 Lockfiles（仅 `# via` 注释，A2）。
+- 测试：test_verify_release 64 OK；mutation-sec07 61/61；复审员原 48 变异 46 杀（R29/R37 等价），新 20 变异 17 杀（N5/N7/N20 为冗余检查的测试缺口）。
+- F-1 RESOLVED（`_resolve` 传出绝对链接标记 + `realpath_escapes` 磁盘兜底）；m-2、m-3 RESOLVED；m-1 基本解决；m-4、N-1、N-2 PARTIAL（已声明延期）；m-5、硬链接、R-1 仍 OPEN。
+- **D-1 MINOR（可用性，fail-closed）**：记录绑定 policy.json 的确切字节，任何策略字节变化使全部记录失效，回滚停止服务（exit 3），且"重新验证"无法执行（install 拒绝已存在目录）。需在任何策略变更前修复（语义绑定 / `--upgrade-tools` 重签记录 / `reverify` 命令）。
+- D-2 NOTE：CI 中 HARNESS ONLY 的记录伪造不掩盖真实检查，但掩盖了 D-1。D-3 NOTE：realpath 检查无 TOCTOU。D-4 NIT。
+- R-1（tag ruleset、workflow/deploy 必需审查、SEC-07 作业设为必需）仍需 Owner 决定，阻塞任何真实激活。
+- 报告：`reviews/REVIEW-106-delta-448c8b9.md`。不代替 Codex 复审；原生 `security_review` 仍为 null；SEC-07 保持 OPEN。
+- 下一步：Lane A 修复 D-1 并补 N5/N7/N20 测试 → 增量复审 → Lane A2。
