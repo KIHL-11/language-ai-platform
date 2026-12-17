@@ -719,7 +719,7 @@ check "T0, policy and records restored after the D-1 mutation check" bash -c "[ 
 python3 -I - "$sbin/lap-install-host" "$work/mut-upgrade-crash" <<'PY'
 import sys
 lines = open(sys.argv[1]).read().splitlines(keepends=True)
-hits = [i for i, l in enumerate(lines) if l.startswith('  "$verify" commit-restamp ')]
+hits = [i for i, l in enumerate(lines) if l.startswith('  "$verify" commit-restamp >/dev/null ')]
 assert len(hits) == 1
 lines[hits[0]] = "  exit 1  # HARNESS ONLY: simulated crash after the policy swap\n"
 open(sys.argv[2], "w").write("".join(lines))
@@ -730,7 +730,7 @@ crash_window() { local out; "$sbin/lap-install-host" --upgrade-tools "$rel" > "$
   printf 'after a crash in --upgrade-tools: %s\n' "$out" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
   grep -q 'finish-restamp' <<<"$out" && compgen -G '/var/lib/lap-trust/verified/*.json.next' >/dev/null; }
 check "N-a: a crash after the policy swap leaves staged records; check refuses and names lap-install-host --finish-restamp" crash_window
-check "N-a: lap-install-host --finish-restamp moves the staged records in; current and previous pass check" bash -c "'$sbin/lap-install-host' --finish-restamp >/dev/null && '$V' check '$rel' >/dev/null && '$V' check '$prev_rel' >/dev/null && ! compgen -G '/var/lib/lap-trust/verified/*.next' && grep -q '\"event\": \"RESTAMP_COMMITTED\"' /var/lib/lap-trust/audit.log && grep -q '\"event\": \"RESTAMP_FINISHED\"' /var/lib/lap-trust/audit.log"
+check "N-a: lap-install-host --finish-restamp moves the staged records in; current and previous pass check" bash -c "out=\$('$sbin/lap-install-host' --finish-restamp) && grep -qx 'moved $sha.json' <<<\"\$out\" && grep -qx 'moved $(basename "$prev_rel").json' <<<\"\$out\" && '$V' check '$rel' >/dev/null && '$V' check '$prev_rel' >/dev/null && ! compgen -G '/var/lib/lap-trust/verified/*.next' && grep -q '\"event\": \"RESTAMP_COMMITTED\"' /var/lib/lap-trust/audit.log && grep -q '\"event\": \"RESTAMP_FINISHED\"' /var/lib/lap-trust/audit.log"
 check "N-a: --finish-restamp is idempotent (nothing left to move; checks still pass)" bash -c "[ -z \"\$('$V' commit-restamp)\" ] && '$sbin/lap-install-host' --finish-restamp >/dev/null && '$V' check '$rel' >/dev/null && '$V' check '$prev_rel' >/dev/null"
 install -o root -g root -m 0755 "$work/lap-install-host.t0" "$sbin/lap-install-host"
 install -o root -g root -m 0644 "$work/policy.before-d1.json" /etc/language-ai/trust/policy.json
