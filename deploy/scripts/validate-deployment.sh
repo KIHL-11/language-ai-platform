@@ -37,10 +37,13 @@
 #          preflight runs as lap without the owner DSN; a tampered previous
 #          release is never rolled back to (service stopped, alert); lower
 #          release_index needs --allow-downgrade (audited); test hooks are
-#          ignored without the test-mode marker; --upgrade-tools only from a
-#          verified release with the formal policy; production lint.
+#          ignored without the test-mode marker; records and variant ids from
+#          test mode are refused once it is off; --upgrade-tools only from a
+#          verified release with the formal policy that passes the downgrade
+#          gate; production lint (incl. test-mode records).
 #          Mutation checks: the rollback re-verification and the preflight
-#          identity regressions detect a mutant lap-activate.
+#          identity regressions detect a mutant lap-activate; the upgrade gate
+#          check detects a mutant lap-install-host.
 # SEC-07 inputs (the workflow provides them): VALIDATE_BUNDLE (attestation
 # bundle of this run's release-build.yml), VALIDATE_HARNESS_DIR (signed harness
 # variants), VALIDATE_HARNESS_SOURCE_REF (this run's ref), optional
@@ -198,7 +201,8 @@ if [ -n "${VALIDATE_FOREIGN_BUNDLE:-}" ]; then
 else bad "no foreign-signer bundle provided (VALIDATE_FOREIGN_BUNDLE)"; fi
 for kind_re in "dotdot:'\.\.' component" "abs:absolute member" "hardlink:hard link" "device:device file" "fifo:FIFO" \
                "setuid:setuid/setgid" "worldwritable:world-writable" "symlink:escapes the release root" \
-               "belowlink:below the symlink" "prefix:is outside"; do
+               "belowlink:below the symlink" "prefix:is outside" \
+               "abshop:escapes the release root" "absup:escapes the release root"; do
   kind="${kind_re%%:*}"
   check "signed archive with an unsafe member refused before writing anything ($kind)" rejected "$hdir/evil-$kind-$arch.tar.gz" "$bundle" "${kind_re#*:}"
 done
@@ -516,8 +520,64 @@ if [ "$mode" = systemd ]; then
   # F8: without the marker a test hook is ignored even with LAP_TEST_MODE=1.
   rm -f /etc/language-ai/test-mode
   printf '#!/bin/sh\ntouch /dev/shm/lap-sentinel-restartcmd\nexit 0\n' > "$work/restart-sentinel"; chmod 0755 "$work/restart-sentinel"
+  # m-2: state from test mode is not activatable once test mode is off.
+  refused_off() {  # refused_off <release> <message regex>: lap-activate refuses, current and sentinels unchanged
+    local out; out="$(LAP_TEST_MODE=1 LAP_RESTART_CMD="$work/restart-sentinel" CLOUD_STORAGE_DATABASE_URL="$runtime_dsn" "$sbin/lap-activate" "$1" 2>&1)" && return 1
+    printf 'test mode off: %s\n' "$(grep -m1 REFUSED <<<"$out")" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
+    grep -Eq "$2" <<<"$out" && [ "$(readlink -f /opt/language-ai/current)" = "$rel" ] && no_sentinels; }
+  check "test mode off, harness policy still installed: every check refuses (installed policy must be formal, m-2)" refused_off "$rel" "non-formal source refs"
+  cp /etc/language-ai/trust/policy.json "$work/policy.in-test-mode.json"
+  install -o root -g root -m 0644 "$work/t0/policy.json" /etc/language-ai/trust/policy.json   # the formal policy (bootstrap)
+  check "test mode off, formal policy: a release verified in test mode is refused (m-2)" refused_off "$rel" "verified in test mode"
+  # HARNESS ONLY: turn the records of $rel and $older into production records
+  # (test_mode false, the formal policy's digest), as the install command
+  # writes them on a production host; a pull-request run cannot produce a formal attestation.
+  # Restored right below.
+  forge_record() { install -o root -g root -m 0644 "/var/lib/lap-trust/verified/$1.json" "$work/record.$1.json"
+    python3 -I - "/var/lib/lap-trust/verified/$1.json" /etc/language-ai/trust/policy.json <<'PY'
+import hashlib, json, sys
+rec = json.load(open(sys.argv[1]))
+rec.update(test_mode=False, policy_sha256=hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest())
+json.dump(rec, open(sys.argv[1], "w"), indent=2, sort_keys=True)
+PY
+  }
+  forge_record "$sha"; forge_record "$sha-older"
+  check "test mode off: a harness variant id is refused even with a production record (m-2)" refused_off "$older" "harness variant id"
   check "production profile: LAP_RESTART_CMD is ignored without the test-mode marker (F8)" bash -c "LAP_TEST_MODE=1 LAP_RESTART_CMD='$work/restart-sentinel' CLOUD_STORAGE_DATABASE_URL='$runtime_dsn' '$sbin/lap-activate' '$rel' 2>&1 | grep -q 'ACTIVE $sha' && ! compgen -G '/dev/shm/lap-sentinel-*'"
+  for r in "$sha" "$sha-older"; do install -o root -g root -m 0644 "$work/record.$r.json" "/var/lib/lap-trust/verified/$r.json"; done
+  install -o root -g root -m 0644 "$work/policy.in-test-mode.json" /etc/language-ai/trust/policy.json
   install -o root -g root -m 0644 /dev/null /etc/language-ai/test-mode
+  # m-3: --upgrade-tools passes the same downgrade gate as activation. The
+  # activation above left min_release_index at the base release's index.
+  t0_before="$("$V" hash-t0)"
+  upgrade_gate_holds() { local out; out="$("$sbin/lap-install-host" --upgrade-tools "$older" 2>&1)" && return 1
+    printf 'upgrade-tools older: %s\n' "$(grep -m1 REFUSED <<<"$out")" | tee -a "$sec07log" | sed 's/^/  sec07| /' >&3
+    grep -q "downgrade refused" <<<"$out" && [ "$("$V" hash-t0)" = "$t0_before" ]; }
+  check "--upgrade-tools refuses a verified release below min_release_index; T0 unchanged (m-3)" upgrade_gate_holds
+  check "--upgrade-tools --allow-downgrade without --reason is refused; T0 unchanged (m-3)" bash -c "! '$sbin/lap-install-host' --upgrade-tools --allow-downgrade '$older' && [ \"\$('$V' hash-t0)\" = \"\$1\" ]" _ "$t0_before"
+  # Mutant of the T0 lap-install-host without the gate (harness only). It has
+  # to run as /usr/local/sbin/lap-install-host, so it is installed there for
+  # this one check and the T0 copy is put back right after.
+  python3 -I - "$sbin/lap-install-host" "$work/mut-upgrade-no-gate" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+line = '  "$verify" gate "$rel" "${gate_extra[@]}" || die "refusing --upgrade-tools: $(basename "$rel") is below min_release_index"\n'
+assert s.count(line) == 1
+open(sys.argv[2], "w").write(s.replace(line, ""))
+PY
+  install -o root -g root -m 0755 "$sbin/lap-install-host" "$work/lap-install-host.t0"
+  install -o root -g root -m 0755 "$work/mut-upgrade-no-gate" "$sbin/lap-install-host"
+  check "MUTATION: the m-3 test detects an --upgrade-tools without the downgrade gate" detects upgrade_gate_holds
+  # (the mutant really upgraded: the older release's tools are byte-identical,
+  # its policy is the formal one; put the T0 copy and the harness policy back)
+  restore_t0() { install -o root -g root -m 0755 "$work/lap-install-host.t0" "$sbin/lap-install-host"
+    install -o root -g root -m 0644 "$work/policy.in-test-mode.json" /etc/language-ai/trust/policy.json
+    "$V" hash-t0 > /var/lib/lap-trust/t0.sha256; }
+  restore_t0
+  check "T0 lap-install-host and the harness policy restored after the mutation check" bash -c "[ \"\$('$V' hash-t0)\" = \"\$1\" ]" _ "$t0_before"
+  downgrades="$(grep -c DOWNGRADE_AUTHORIZED /var/lib/lap-trust/audit.log)"
+  check "--upgrade-tools --allow-downgrade --reason takes T0 from the older release and audits it (m-3)" bash -c "'$sbin/lap-install-host' --upgrade-tools --allow-downgrade --reason 'SEC-07 validation' '$older' >/dev/null 2>&1 && [ \"\$(grep -c DOWNGRADE_AUTHORIZED /var/lib/lap-trust/audit.log)\" -gt \"\$1\" ] && [ \"\$(cat /var/lib/lap-trust/t0.sha256)\" = \"\$('$V' hash-t0)\" ]" _ "$downgrades"
+  restore_t0
   # F2: a signed release whose root unit runs release code is refused by the lint.
   check "harness variant 'rootunit' (signed) verified and installed" install_ok "$(variant_tgz rootunit)" "$sha-rootunit"
   unit_before="$(sha256sum < /etc/systemd/system/language-ai-healthcheck.service)"
@@ -596,7 +656,13 @@ if [ "$mode" = systemd ]; then
   check "production lint fails while the test-mode marker exists (F8)" bash -c "! '$sbin/lap-install-host' --production-lint"
   rm -rf /etc/systemd/system/language-ai-secrets.service.d   # the validation's secrets drop-in
   rm -f /etc/language-ai/test-mode; unset LAP_TEST_MODE
-  check "production lint passes: no test mode, formal policy, T0 unchanged, units lint-clean, no drop-ins" "$sbin/lap-install-host" --production-lint
+  lint_names_records() { local out; out="$("$sbin/lap-install-host" --production-lint 2>&1)" && return 1
+    grep -m2 'verified record' <<<"$out" | sed 's/^/  sec07| /' >&3
+    grep -q 'verified record .*test mode' <<<"$out"; }
+  check "production lint fails while records verified in test mode exist (m-2)" lint_names_records
+  # Re-purposing a test host: its test-mode records go (releases can be re-verified).
+  rm -f /var/lib/lap-trust/verified/*.json
+  check "production lint passes: no test mode, formal policy, T0 unchanged, units lint-clean, no drop-ins, no test-mode records" "$sbin/lap-install-host" --production-lint
 fi
 
 # ----------------------------------------------------------------------- logs

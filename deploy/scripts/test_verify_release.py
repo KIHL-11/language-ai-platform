@@ -40,6 +40,7 @@ def load():
 V = load()
 COMMIT = "a" * 40
 POLICY = V.lint_policy(json.load(open(os.path.join(REPO, "deploy/host/trust/policy.json"))), allow_test_refs=False)
+POLICY_SHA = V.sha256_file(os.path.join(REPO, "deploy/host/trust/policy.json"))
 
 
 def ti(name, typ=tarfile.REGTYPE, mode=0o644, link="", size=0):
@@ -88,6 +89,38 @@ def make_release(base, rid=COMMIT, index=100, commit=COMMIT):
     with open(os.path.join(root, V.RELEASE_JSON), "w") as f:
         json.dump(info, f)
     return root
+
+
+def rewrite_manifest(root):
+    import hashlib
+    with open(os.path.join(root, V.MANIFEST), "w") as f:
+        f.write(V.build_manifest(root))
+    rj = os.path.join(root, V.RELEASE_JSON)
+    info = json.load(open(rj))
+    info["manifest_sha256"] = hashlib.sha256(open(os.path.join(root, V.MANIFEST), "rb").read()).hexdigest()
+    with open(rj, "w") as f:
+        json.dump(info, f)
+
+
+def add_abs_hop(root, name, link):
+    """venv/bin/python3 -> /usr/bin/python3.12 (allowlisted), venv/l -> bin/python3,
+    <name> -> <link>; manifest and RELEASE.json regenerated (a 'signed' bad build)."""
+    os.symlink("/usr/bin/python3.12", os.path.join(root, "venv/bin/python3"))
+    os.symlink("bin/python3", os.path.join(root, "venv/l"))
+    os.symlink(link, os.path.join(root, name))
+    rewrite_manifest(root)
+
+
+def write_record(state, root, rid, **over):
+    """A verified record as `install` writes it outside test mode (formal policy)."""
+    info = json.load(open(os.path.join(root, V.RELEASE_JSON)))
+    rec = {"commit": info["commit"], "release_id": rid, "manifest_sha256": info["manifest_sha256"],
+           "release_index": info["release_index"],
+           "release_json_sha256": V.sha256_file(os.path.join(root, V.RELEASE_JSON)),
+           "policy_sha256": POLICY_SHA, "test_mode": False}
+    rec.update(over)
+    with open(V.record_path(state, rid), "w") as f:
+        json.dump(rec, f)
 
 
 def tarball(root, path):
@@ -152,6 +185,39 @@ class Signature(unittest.TestCase):
             V.check_attestation(r, POLICY, "d" * 64)
         with self.assertRaises(V.Refused):
             V.check_attestation([], POLICY, "d" * 64)
+
+
+class GhCommand(unittest.TestCase):
+    """The gh call itself, with gh and its T0 path check stubbed (the real call runs on the CI VMs)."""
+    def run_gh(self, returncode=0, stdout="[]", policy=POLICY):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, returncode, stdout, "error: verification failed\n")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(V, "trusted_path", lambda *a, **k: None), \
+                mock.patch.object(V, "STATE_DIR", d), mock.patch.object(V.os.path, "expanduser", lambda p: d), \
+                mock.patch.object(V.subprocess, "run", fake_run):
+            try:
+                return V.run_gh_verify(policy, "/x.tar.gz", "/x.jsonl", None), calls[0]
+            except V.Refused as e:
+                return e, calls[0]
+
+    def test_formal_flags_and_exit_status(self):
+        out, cmd = self.run_gh(stdout=json.dumps(result()))
+        self.assertIsInstance(out, list)
+        for flag in ("--repo", "--signer-workflow", "--cert-oidc-issuer", "--predicate-type", "--deny-self-hosted-runners"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index("--signer-workflow") + 1], POLICY["signer_workflow"])
+        self.assertNotIn("--source-ref", cmd)  # two formal refs: enforced by check_attestation (N-1)
+        _, cmd = self.run_gh(stdout=json.dumps(result()), policy={**POLICY, "source_refs": ["refs/heads/main"]})
+        self.assertEqual(cmd[cmd.index("--source-ref") + 1], "refs/heads/main")
+        # gh's refusal wins even if it printed JSON (R22)
+        err, _ = self.run_gh(returncode=1, stdout=json.dumps(result()))
+        self.assertIsInstance(err, V.Refused)
+        self.assertIn("refused the release (exit 1)", str(err))
 
 
 class BundleCopy(unittest.TestCase):
@@ -250,6 +316,49 @@ class Unpack(unittest.TestCase):
                                     ti(f"{top}/venv/x", tarfile.SYMTYPE, link="deep/..")]
         self.refused(members, "escapes")
 
+    def abs_hop(self, *extra):
+        top = COMMIT
+        return good_members() + [ti(f"{top}/venv/bin/python3", tarfile.SYMTYPE, link="/usr/bin/python3.12"),
+                                 ti(f"{top}/venv/l", tarfile.SYMTYPE, link="bin/python3"),
+                                 ti(f"{top}/deploy", tarfile.DIRTYPE, 0o755)] + [
+            ti(f"{top}/{name}", tarfile.SYMTYPE, link=link) for name, link in extra]
+
+    def test_escape_through_allowlisted_absolute_link(self):
+        # F-1: a relative link that reaches the allowlisted absolute python
+        # link through another relative link and then continues ('..', '.',
+        # a name): the kernel applies the rest to /usr/bin/python3.12.
+        for name, link in (("deploy/escape", "../venv/l/../../../etc"),   # two hops, then '..'
+                           ("venv/m", "l/../../.."),                     # two hops -> /
+                           ("venv/n", "l/.."),
+                           ("venv/o", "l/."),
+                           ("venv/p", "l/x"),
+                           ("venv/q", "l/"),
+                           ("venv/r", "bin/python3/.."),                 # one hop
+                           ("deploy/e2", "../venv/l2/..")):              # three hops (l2 -> l)
+            extra = [(name, link)] + ([("venv/l2", "l")] if "l2" in link else [])
+            self.refused(self.abs_hop(*extra), "escapes")
+        # in either member order
+        m = self.abs_hop(("deploy/escape", "../venv/l/../../../etc"))
+        self.refused([m[0]] + list(reversed(m[1:])), "escapes")
+
+    def test_links_ending_on_allowlisted_interpreter_accepted(self):
+        V.inspect_members(self.abs_hop(("venv/l2", "l"), ("deploy/py", "../venv/l"), ("deploy/py2", "../venv/l2")),
+                          commit=COMMIT, test=False, policy=POLICY)
+
+    def test_member_below_a_symlink_declared_later(self):
+        top = COMMIT
+        self.refused(good_members() + [ti(f"{top}/backend/x/evil"), ti(f"{top}/backend/x", tarfile.SYMTYPE, link="../deploy")],
+                     "below the symlink")
+
+    def test_safe_unpack_refuses_two_hop_escape(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = make_release(os.path.join(d, "src"))
+            add_abs_hop(root, "deploy/escape", "../venv/l/../../../etc")
+            rel = os.path.join(d, "releases"); os.makedirs(rel)
+            with self.assertRaisesRegex(V.Refused, "escapes"):
+                V.safe_unpack(tarball(root, os.path.join(d, "r.tar.gz")), rel, commit=COMMIT, test=False, policy=POLICY)
+            self.assertEqual(os.listdir(rel), [])
+
     def test_python_link_outside_allowlist(self):
         members = [m for m in good_members() if not m.name.endswith("/venv/bin/python")]
         self.refused(members + [ti(f"{COMMIT}/venv/bin/python", tarfile.SYMTYPE, link="/opt/evil/python3.12")], "escapes")
@@ -278,6 +387,19 @@ class Unpack(unittest.TestCase):
                 V.safe_unpack(tgz, rel, commit=COMMIT, test=False, policy=POLICY)
             with self.assertRaisesRegex(V.Refused, "not the attested commit"):
                 V.safe_unpack(tgz, os.path.join(d, "src"), commit="b" * 40, test=False, policy=POLICY)
+
+    def test_second_line_filter_refuses_absolute_link(self):
+        # with the structured member checks bypassed, the extraction filter
+        # still refuses an absolute link before anything is checked (R28)
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "src", COMMIT); os.makedirs(os.path.join(src, "backend"))
+            os.symlink("/etc", os.path.join(src, "backend/etc"))
+            rel = os.path.join(d, "releases"); os.makedirs(rel)
+            with mock.patch.object(V, "inspect_members", lambda *a, **k: COMMIT):
+                with self.assertRaises(tarfile.AbsoluteLinkError):
+                    V.safe_unpack(tarball(src, os.path.join(d, "r.tar.gz")), rel, commit=COMMIT, test=False, policy=POLICY)
+            self.assertEqual(os.listdir(rel), [])
 
     def test_safe_unpack_refuses_release_json_commit_mismatch(self):
         with tempfile.TemporaryDirectory() as d:
@@ -359,6 +481,62 @@ class Manifest(unittest.TestCase):
             f.write(V.build_manifest(self.root))
         self.bad("manifest_sha256")
 
+    def test_two_hop_escape_refused_by_full_check(self):
+        add_abs_hop(self.root, "deploy/escape", "../venv/l/../../../etc")
+        self.bad("escapes the release root")
+
+    def test_realpath_backstop_enforced_by_full_check(self):
+        # the full check refuses on the backstop alone, with the virtual resolver disabled
+        from unittest import mock
+        add_abs_hop(self.root, "deploy/escape", "../venv/l/../../../etc")
+        with mock.patch.object(V, "link_escapes", lambda *a, **k: False):
+            self.bad("escapes the release root on disk")
+
+    def test_realpath_backstop_is_independent(self):
+        # the on-disk backstop alone (as if the virtual resolver were wrong)
+        allowed = V.allowed_abs_links(POLICY)
+        add_abs_hop(self.root, "deploy/escape", "../venv/l/../../../etc")
+        os.symlink("../../..", os.path.join(self.root, "venv/lib/up"))
+        links = {"venv/bin/python3": "/usr/bin/python3.12", "venv/l": "bin/python3", "venv/lib64": "lib",
+                 "deploy/escape": "../venv/l/../../../etc", "venv/lib/up": "../../.."}
+        bad = V.realpath_escapes(self.root, links, allowed)
+        self.assertEqual([b.split(" ")[0] for b in bad], ["deploy/escape", "venv/lib/up"])
+        os.unlink(os.path.join(self.root, "deploy/escape")); os.unlink(os.path.join(self.root, "venv/lib/up"))
+        del links["deploy/escape"], links["venv/lib/up"]
+        self.assertEqual(V.realpath_escapes(self.root, links, allowed), [])
+        # an absolute link that is not the exact allowlisted one
+        os.symlink("/etc", os.path.join(self.root, "venv/bin/etc"))
+        self.assertEqual(len(V.realpath_escapes(self.root, {**links, "venv/bin/etc": "/etc"}, allowed)), 1)
+
+    def test_arch_release_id_and_top_files_checked(self):
+        # m-1 (R30, R31, R33)
+        rj = os.path.join(self.root, V.RELEASE_JSON)
+        orig = open(rj).read()
+        info = json.loads(orig)
+        for over, pattern in (({"arch": "s390x" if platform.machine() != "s390x" else "x86_64"}, "release is for"),
+                              ({"release_id": "b" * 40}, "release_id")):
+            with open(rj, "w") as f:
+                json.dump({**info, **over}, f)
+            self.bad(pattern)
+        with open(rj, "w") as f:
+            f.write(orig)
+        self.ok()
+        os.chmod(rj, 0o664)
+        self.bad("not a regular, non-writable file")
+        os.chmod(rj, 0o644)
+        # directory name differs from RELEASE.json release_id (and from the record id)
+        moved = self.root + "-x"
+        os.rename(self.root, moved)
+        with self.assertRaisesRegex(V.Refused, "release_id"):
+            V.verify_tree(moved, policy=POLICY, release_id=COMMIT)
+        os.rename(moved, self.root)
+
+    def test_mount_points_required(self):
+        # m-1 (R32): a build without the (empty) state mount points, manifest regenerated
+        os.rmdir(os.path.join(self.root, "backend/storage"))
+        rewrite_manifest(self.root)
+        self.bad("mount point missing")
+
     def test_python_version(self):
         with open(os.path.join(self.root, "venv/pyvenv.cfg"), "w") as f:
             f.write("version = 3.11.9\n")
@@ -367,18 +545,16 @@ class Manifest(unittest.TestCase):
     def test_record_check_and_gate(self):
         state = os.path.join(self.d.name, "state")
         releases = self.d.name
+        chk = lambda **kw: V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases,  # noqa: E731
+                                           check_owner=False, test=False, policy_sha256=POLICY_SHA, **kw)
         with self.assertRaisesRegex(V.Refused, "no verified record"):
-            V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases, check_owner=False)
+            chk()
         os.makedirs(os.path.join(state, "verified"))
-        info = json.load(open(os.path.join(self.root, V.RELEASE_JSON)))
+        write_record(state, self.root, COMMIT)
+        new = chk()
+        self.assertEqual(chk(full=False)["release_index"], 100)
         rj = os.path.join(self.root, V.RELEASE_JSON)
-        record = {"commit": COMMIT, "manifest_sha256": info["manifest_sha256"], "release_index": 100,
-                  "release_json_sha256": V.sha256_file(rj)}
-        with open(V.record_path(state, COMMIT), "w") as f:
-            json.dump(record, f)
-        new = V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases, check_owner=False)
-        self.assertEqual(V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases,
-                                         check_owner=False, full=False)["release_index"], 100)
+        info = json.load(open(rj))
         # RELEASE.json edited after verification (e.g. release_index raised to pass
         # the downgrade gate): refused by the full and the light check alike.
         orig = open(rj).read()
@@ -386,8 +562,7 @@ class Manifest(unittest.TestCase):
             json.dump({**info, "release_index": 10_000}, f)
         for full in (True, False):
             with self.assertRaisesRegex(V.Refused, "verified record", msg=f"full={full}"):
-                V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases,
-                                check_owner=False, full=full)
+                chk(full=full)
         with open(rj, "w") as f:
             f.write(orig)
         self.assertEqual(V.record_activation(new, None, state_dir=state), 100)
@@ -408,16 +583,155 @@ class Manifest(unittest.TestCase):
         with open(os.path.join(self.root, "venv/lib/python3.12/site-packages/mod.py"), "a") as f:
             f.write("x\n")
         with self.assertRaises(V.Refused):
-            V.check_release(self.root, policy=POLICY, state_dir=state, releases=releases, check_owner=False)
+            chk()
+
+    def test_record_bindings_each_checked(self):
+        # every field of the record is bound on its own, by the full and the light check (m-1: R1/R2)
+        state = os.path.join(self.d.name, "state")
+        os.makedirs(os.path.join(state, "verified"))
+        for field, value in (("release_json_sha256", "0" * 64), ("commit", "b" * 40),
+                             ("release_index", 101), ("manifest_sha256", "0" * 64)):
+            write_record(state, self.root, COMMIT, **{field: value})
+            for full in (True, False):
+                with self.assertRaisesRegex(V.Refused, "verified record", msg=f"{field} full={full}"):
+                    V.check_release(self.root, policy=POLICY, state_dir=state, releases=self.d.name,
+                                    check_owner=False, test=False, policy_sha256=POLICY_SHA, full=full)
+        write_record(state, self.root, COMMIT)
+        # RELEASE.json still matches the record, MANIFEST.v2 was swapped: the light check refuses too
+        with open(os.path.join(self.root, V.MANIFEST), "a") as f:
+            f.write("d\t0755\t-\tbackend/evil\n")
+        for full in (True, False):
+            with self.assertRaisesRegex(V.Refused, "RELEASE.json|manifest_sha256", msg=f"full={full}"):
+                V.check_release(self.root, policy=POLICY, state_dir=state, releases=self.d.name,
+                                check_owner=False, test=False, policy_sha256=POLICY_SHA, full=full)
+
+    def test_test_mode_state_refused_outside_test_mode(self):
+        # m-2: records and variant ids verified in test mode are not activatable
+        # once test mode is off; production-lint names them.
+        state = os.path.join(self.d.name, "state")
+        os.makedirs(os.path.join(state, "verified"))
+        variant = make_release(self.d.name, rid=COMMIT + "-tools")
+
+        def chk(root, test, policy=POLICY, full=True):
+            return V.check_release(root, policy=policy, state_dir=state, releases=self.d.name, check_owner=False,
+                                   test=test, policy_sha256=POLICY_SHA, full=full)
+        cases = (
+            (self.root, {"test_mode": True}, "verified in test mode"),
+            (self.root, {"test_mode": None}, "verified in test mode"),
+            (self.root, {"policy_sha256": "e" * 64}, "another trust policy"),
+            (variant, {}, "harness variant id"),
+        )
+        for root, over, pattern in cases:
+            write_record(state, root, os.path.basename(root), **over)
+            for full in (True, False):
+                with self.assertRaisesRegex(V.Refused, pattern, msg=f"{over} full={full}"):
+                    chk(root, test=False, full=full)
+                chk(root, test=True, full=full)  # the CI harness keeps working in test mode
+        write_record(state, self.root, COMMIT)
+        chk(self.root, test=False)
+        harness = {**POLICY, "source_refs": ["refs/pull/106/merge"]}
+        with self.assertRaisesRegex(V.Refused, "non-formal source refs"):
+            chk(self.root, test=False, policy=harness)
+        chk(self.root, test=True, policy=harness)
+
+    def test_production_lint_scans_verified_records(self):
+        state = os.path.join(self.d.name, "state")
+        os.makedirs(os.path.join(state, "verified"))
+        policy_path = os.path.join(self.d.name, "policy.json")
+        with open(os.path.join(REPO, "deploy/host/trust/policy.json"), "rb") as fi, open(policy_path, "wb") as fo:
+            fo.write(fi.read())
+        saved = V.STATE_DIR, V.POLICY_PATH
+        V.STATE_DIR, V.POLICY_PATH = state, policy_path
+        try:
+            records = lambda: [p for p in V.production_lint() if p.startswith("verified record")]  # noqa: E731
+            write_record(state, self.root, COMMIT)
+            self.assertEqual(records(), [])
+            write_record(state, self.root, COMMIT, test_mode=True)
+            self.assertEqual(len(records()), 1)
+            self.assertIn("test mode", records()[0])
+            write_record(state, self.root, COMMIT, policy_sha256="e" * 64)
+            self.assertIn("another trust policy", records()[0])
+            write_record(state, self.root, COMMIT)
+            variant = make_release(self.d.name, rid=COMMIT + "-tools")
+            write_record(state, variant, COMMIT + "-tools")
+            self.assertEqual(len(records()), 1)
+            self.assertIn("variant", records()[0])
+        finally:
+            V.STATE_DIR, V.POLICY_PATH = saved
+
+
+class Cli(unittest.TestCase):
+    def test_gate_reason_without_text_fails_closed(self):
+        # N-2: a usage error, not a traceback
+        import contextlib
+        for args in (["gate", "/nonexistent", "--allow-downgrade", "--reason"], ["gate"], ["gate", "--reason", "x"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(V.main(args), 1, args)
+            self.assertIn("usage: gate", err.getvalue())
+
+
+class TrustedPath(unittest.TestCase):
+    """m-1 (R40): the T0 rule holds for every parent directory, not only the file."""
+    def fake_stat(self, tree):
+        import types
+        def stat_(p, *a, **k):
+            if p not in tree:
+                raise FileNotFoundError(p)
+            uid, mode = tree[p]
+            return types.SimpleNamespace(st_uid=uid, st_mode=mode)
+        return stat_
+
+    def run_with(self, tree, path="/t0/sbin/tool", **kw):
+        from unittest import mock
+        with mock.patch.object(V.os, "stat", self.fake_stat(tree)), \
+                mock.patch.object(V.os.path, "realpath", lambda p, *a, **k: p):
+            V.trusted_path(path, **kw)
+
+    def test_parents_checked(self):
+        good = {"/t0/sbin/tool": (0, 0o100755), "/t0/sbin": (0, 0o40755), "/t0": (0, 0o40755), "/": (0, 0o40755)}
+        self.run_with(good, executable=True)
+        for parent, value, pattern in (("/t0/sbin", (0, 0o40775), "directory /t0/sbin"),
+                                       ("/t0", (0, 0o40757), "directory /t0"),
+                                       ("/t0", (1000, 0o40755), "directory /t0"),
+                                       ("/t0/sbin/tool", (0, 0o100775), "/t0/sbin/tool is not root-owned"),
+                                       ("/t0/sbin/tool", (0, 0o100644), "not executable")):
+            with self.assertRaisesRegex(V.Refused, pattern, msg=parent):
+                self.run_with({**good, parent: value}, executable=True)
+
+
+class ProductionLint(unittest.TestCase):
+    """m-1 (R38, R39): marker and unit drop-ins, with the module paths redirected."""
+    def test_marker_and_drop_ins(self):
+        with tempfile.TemporaryDirectory() as d:
+            units = os.path.join(d, "systemd"); os.makedirs(units)
+            for n in V.UNITS:
+                with open(os.path.join(REPO, "deploy/host/systemd", n)) as fi, open(os.path.join(units, n), "w") as fo:
+                    fo.write(fi.read())
+            names = ("SYSTEMD_DIR", "TEST_MODE_FILE", "STATE_DIR")
+            saved = {n: getattr(V, n) for n in names}
+            V.SYSTEMD_DIR, V.TEST_MODE_FILE, V.STATE_DIR = units, os.path.join(d, "test-mode"), os.path.join(d, "state")
+            try:
+                relevant = lambda: [p for p in V.production_lint() if "test-mode" in p or "drop-in" in p]  # noqa: E731
+                self.assertEqual(relevant(), [])
+                open(V.TEST_MODE_FILE, "w").close()
+                self.assertEqual(len(relevant()), 1)
+                os.unlink(V.TEST_MODE_FILE)
+                os.makedirs(os.path.join(units, "language-ai.service.d"))
+                self.assertEqual(len(relevant()), 1)
+                self.assertIn("language-ai.service.d", relevant()[0])
+            finally:
+                for n, v in saved.items():
+                    setattr(V, n, v)
 
 
 class Bootstrap(unittest.TestCase):
     """t0-bootstrap.py: only a formal release with the formal policy yields T0 files."""
-    script = os.path.join(HERE, "t0-bootstrap.py")
+    script = os.environ.get("LAP_T0_BOOTSTRAP", os.path.join(HERE, "t0-bootstrap.py"))  # mutation-sec07.py
     tools = ("lap-verify-release", "lap-activate", "lap-install-host", "lap-preflight", "lap-healthcheck",
              "lap-check-media", "lap-fetch-secrets", "lap-recovery-point", "lap-migrate", "lap-prepare-media")
 
-    def build(self, rid=COMMIT, policy_refs=None, variant=False):
+    def build(self, rid=COMMIT, policy_refs=None, variant=False, tamper=None):
         d = tempfile.mkdtemp(dir=self.d.name)
         root = os.path.join(d, rid)
         os.makedirs(os.path.join(root, "deploy/host/bin"))
@@ -437,6 +751,10 @@ class Bootstrap(unittest.TestCase):
         if variant:
             info["harness_variant"] = True
         json.dump(info, open(os.path.join(root, V.RELEASE_JSON), "w"))
+        if tamper == "tool":      # a T0 file changed after MANIFEST.v2 was written
+            open(os.path.join(root, "deploy/host/bin/lap-activate"), "a").write("\n# evil\n")
+        elif tamper == "manifest":  # MANIFEST.v2 changed after RELEASE.json was written
+            open(os.path.join(root, V.MANIFEST), "a").write("f\t0644\t" + "0" * 64 + "\tx\n")
         return tarball(root, os.path.join(d, "r.tar.gz"))
 
     def run_bootstrap(self, tgz):
@@ -467,6 +785,16 @@ class Bootstrap(unittest.TestCase):
             r, out = self.run_bootstrap(self.build(**kw))
             self.assertNotEqual(r.returncode, 0, kw)
             self.assertIn("not a formal release", r.stderr)
+            self.assertFalse(os.path.exists(out))
+
+
+    def test_manifest_and_t0_digest_mismatch_refused(self):
+        # m-1 (B3/B4): each binding on its own; nothing extracted
+        for tamper, message in (("manifest", "MANIFEST.v2 does not match RELEASE.json"),
+                                ("tool", "deploy/host/bin/lap-activate does not match MANIFEST.v2")):
+            r, out = self.run_bootstrap(self.build(tamper=tamper))
+            self.assertNotEqual(r.returncode, 0, tamper)
+            self.assertIn(message, r.stderr)
             self.assertFalse(os.path.exists(out))
 
 
@@ -508,6 +836,61 @@ class Lint(unittest.TestCase):
         for name, text in cases.items():
             with self.assertRaises(V.Refused, msg=name):
                 V.lint_unit(name, text)
+
+    def test_unit_set_must_be_exactly_the_allowlist(self):
+        # m-1 (R14): a missing unit is refused too, not only an extra one
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            for n in os.listdir(self.units):
+                shutil.copy(os.path.join(self.units, n), d)
+            V.lint_units(d)
+            os.unlink(os.path.join(d, "language-ai-healthcheck.timer"))
+            with self.assertRaisesRegex(V.Refused, "not exactly the allowlist"):
+                V.lint_units(d)
+
+    def test_bang_prefix_is_privileged(self):
+        # m-1 (R16): '!' (full privileges without user switch) in the lap unit
+        bad = self.unit("language-ai.service").replace("[Service]", "[Service]\nExecStartPre=!/opt/language-ai/current/venv/bin/python -c 1", 1)
+        with self.assertRaisesRegex(V.Refused, "root ExecStartPre"):
+            V.lint_unit("language-ai.service", bad)
+        ok = self.unit("language-ai.service").replace("[Service]", "[Service]\nExecStartPre=-/opt/language-ai/current/venv/bin/python -c 1", 1)
+        V.lint_unit("language-ai.service", ok)
+
+    def test_timer_unit_must_be_allowlisted(self):
+        # m-1 (R17)
+        bad = self.unit("language-ai-healthcheck.timer").replace("[Timer]", "[Timer]\nUnit=debug-shell.service", 1)
+        with self.assertRaisesRegex(V.Refused, "Unit=debug-shell.service not allowlisted"):
+            V.lint_unit("language-ai-healthcheck.timer", bad)
+        V.lint_unit("language-ai-healthcheck.timer", self.unit("language-ai-healthcheck.timer").replace(
+            "[Timer]", "[Timer]\nUnit=language-ai-healthcheck.service", 1))
+
+    def test_unit_hooks_and_lap_capabilities_refused(self):
+        # m-4: [Unit] OnFailure=/OnSuccess= to arbitrary units; capabilities or
+        # extra groups for the lap unit
+        for name in ("language-ai-healthcheck.service", "language-ai.service", "language-ai-backup-check.timer"):
+            for key in ("OnFailure", "OnSuccess"):
+                bad = self.unit(name).replace("[Unit]", f"[Unit]\n{key}=debug-shell.service", 1)
+                with self.assertRaisesRegex(V.Refused, f"{key}=debug-shell.service not allowlisted", msg=name):
+                    V.lint_unit(name, bad)
+        V.lint_unit("language-ai.service", self.unit("language-ai.service").replace(
+            "[Unit]", "[Unit]\nOnFailure=language-ai-healthcheck.service", 1))
+        lap = self.unit("language-ai.service")
+        for line, pattern in (("AmbientCapabilities=CAP_NET_BIND_SERVICE", "AmbientCapabilities"),
+                              ("CapabilityBoundingSet=CAP_SYS_ADMIN", "CapabilityBoundingSet"),
+                              ("SupplementaryGroups=root", "SupplementaryGroups")):
+            with self.assertRaisesRegex(V.Refused, pattern, msg=line):
+                V.lint_unit("language-ai.service", lap.replace("[Service]", f"[Service]\n{line}", 1))
+        with self.assertRaisesRegex(V.Refused, "Group=root"):  # the last assignment counts
+            V.lint_unit("language-ai.service", lap.replace("Group=lap", "Group=root"))
+        # root units keep their own groups (the secrets unit runs with Group=lap)
+        V.lint_unit("language-ai-secrets.service", self.unit("language-ai-secrets.service"))
+
+    def test_policy_gh_must_be_absolute(self):
+        # m-1 (R35)
+        p = json.load(open(os.path.join(REPO, "deploy/host/trust/policy.json")))
+        for gh in ("gh", "./gh", 1):
+            with self.assertRaisesRegex(V.Refused, "absolute", msg=gh):
+                V.lint_policy({**p, "gh": gh}, allow_test_refs=False)
 
     def test_continuation_lines_are_joined(self):
         text = "[Service]\nExecStart=/usr/local/sbin/lap-check-media \\\n  --x\nExecStartPost=\\\n/opt/evil\n"

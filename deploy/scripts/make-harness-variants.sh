@@ -16,7 +16,7 @@
 #   tools    release_index+1, its T0 tools write sentinels and its trust policy is
 #            the harness policy -> T0 tools are never taken from a release (F2)
 #            and --upgrade-tools refuses a non-formal policy
-# plus evil-<kind>.tar.gz archives with one unsafe member each (F6).
+# plus evil-<kind>.tar.gz archives with one unsafe member (or link chain) each (F6).
 set -euo pipefail
 base="$(readlink -f "${1:?base release dir}")"; out="$(mkdir -p "$2" && cd "$2" && pwd)"; ref="${3:?harness source ref}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -97,5 +97,11 @@ evil("symlink", ("TOP/backend", D, {"mode": 0o755}), ("TOP/backend/esc", S, {"li
 evil("belowlink", ("TOP/backend", D, {"mode": 0o755}), ("TOP/backend/here", S, {"link": "."}),
      ("TOP/backend/here/lap-evil-belowlink", R, {}))
 evil("prefix", ("other/lap-evil-prefix", R, {}))
+# F-1 (review of #106): relative links that reach the allowlisted absolute
+# python link through another relative link and continue past it.
+py = (("TOP/venv", D, {"mode": 0o755}), ("TOP/venv/bin", D, {"mode": 0o755}),
+      ("TOP/venv/bin/python3", S, {"link": "/usr/bin/python3.12"}), ("TOP/venv/l", S, {"link": "bin/python3"}))
+evil("abshop", *py, ("TOP/deploy", D, {"mode": 0o755}), ("TOP/deploy/escape", S, {"link": "../venv/l/../../../var/tmp"}))
+evil("absup", *py, ("TOP/venv/m", S, {"link": "l/../../.."}))
 PY
 ls -l "$out"

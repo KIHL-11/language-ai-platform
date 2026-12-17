@@ -14,6 +14,8 @@ source the bootstrap installs (E12). It runs with the system interpreter
       F1 only (no unpack). Prints the attested commit.
   check <release-dir>          verified record + full manifest re-check (F3/F5)
   gate <release-dir> [--allow-downgrade --reason TEXT]   F7 release_index gate
+      (check, gate and record-activation outside test mode: formal policy and
+      production records only - test_mode false, same policy_sha256, no variant)
   record-activation <new> [<previous>]                   F7 min_release_index
   lint-units <dir> | lint-env <file> | lint-policy [--formal] <file>
   production-lint              F8: no test mode, formal policy, T0 intact
@@ -277,11 +279,25 @@ def link_escapes(path: str, target: str, links: dict, allowed_abs: dict) -> bool
     return _resolve(path.split("/")[:-1], target.split("/"), links, 0) is None
 
 
+_ENDS_ABSOLUTE = "<ends on an absolute link>"  # _resolve: the path IS an (allowlisted) absolute link
+
+
 def _resolve(stack: list, parts: list, links: dict, depth: int):
+    """Resolve `parts` from directory `stack` inside the release root.
+    Returns the in-root path components, _ENDS_ABSOLUTE when the path ends on a
+    link with an absolute target (that link is checked on its own), or None
+    when it escapes. ANY component after an absolute link - '..', '.', '' or a
+    name, in this call or in a caller whose resolution reached it through a
+    relative link - is an escape: the kernel applies it to the absolute
+    target, outside the release (F-1: `x -> ../venv/l/../../../etc` with
+    `venv/l -> bin/python3 -> /usr/bin/python3.12`)."""
     if depth > 40:
         return None
     stack = list(stack)
-    for i, part in enumerate(parts):
+    ends_absolute = False
+    for part in parts:
+        if ends_absolute:
+            return None  # never traverse through, or climb out of, an absolute link
         if part in ("", "."):
             continue
         if part == "..":
@@ -294,13 +310,34 @@ def _resolve(stack: list, parts: list, links: dict, depth: int):
         if cur in links:
             inner = links[cur]
             if inner.startswith("/"):
-                if i < len(parts) - 1:
-                    return None  # never traverse through an absolute link
-                continue  # leaf: that link is checked on its own
-            stack = _resolve(stack[:-1], inner.split("/"), links, depth + 1)
-            if stack is None:
+                ends_absolute = True
+                continue
+            res = _resolve(stack[:-1], inner.split("/"), links, depth + 1)
+            if res is None:
                 return None
-    return stack
+            if res is _ENDS_ABSOLUTE:
+                ends_absolute = True  # carried out of the inner resolution
+                continue
+            stack = res
+    return _ENDS_ABSOLUTE if ends_absolute else stack
+
+
+def realpath_escapes(root: str, links: dict, allowed_abs: dict) -> list:
+    """Backstop on the real filesystem (after extraction and in every full
+    check): os.path.realpath of every symlink must stay inside the release
+    root, except the exact allowlisted python links and links that resolve to
+    the same system interpreter they name. Independent of _resolve()."""
+    base = os.path.realpath(root)
+    interpreters = {os.path.realpath(t) for t in allowed_abs.values()}
+    bad = []
+    for rel, target in sorted(links.items()):
+        if allowed_abs.get(rel) == target:
+            continue
+        real = os.path.realpath(os.path.join(base, rel))
+        if real == base or real.startswith(base + os.sep) or real in interpreters:
+            continue
+        bad.append(f"{rel} -> {target} (resolves to {real})")
+    return bad
 
 
 def allowed_abs_links(policy: dict) -> dict:
@@ -334,10 +371,6 @@ def inspect_members(members: list, *, commit: str, test: bool, policy: dict) -> 
             raise Refused(f"duplicate member {name!r}")
         seen.add(name)
         rel = "/".join(parts[1:])
-        for i in range(1, len(parts)):
-            parent = "/".join(parts[1:i])
-            if parent and parent in links:
-                raise Refused(f"member {name!r} is below the symlink {parent!r}")
         if any(rel.startswith(mp + "/") for mp in MOUNT_POINTS):
             raise Refused(f"member {name!r} inside a state mount point")
         if m.islnk():
@@ -369,6 +402,14 @@ def inspect_members(members: list, *, commit: str, test: bool, policy: dict) -> 
         total += m.size
         if total > MAX_BYTES:
             raise Refused("archive is too large")
+    # Against the COMPLETE link set, so a member is refused even when the
+    # symlink above it comes later in the archive.
+    for name in seen:
+        parts = name.split("/")
+        for i in range(2, len(parts)):
+            parent = "/".join(parts[1:i])
+            if parent and parent in links:
+                raise Refused(f"member {name!r} is below the symlink {parent!r}")
     for rel, target in links.items():
         if link_escapes(rel, target, links, allowed_abs):
             raise Refused(f"symlink {top}/{rel} -> {target} escapes the release root")
@@ -380,7 +421,10 @@ def _extract_filter(allowed_abs: dict, top: str):
         rel = member.name.split("/", 1)[1] if "/" in member.name else ""
         # inspect_members() already enforced every rule; tar_filter is a second
         # line (no absolute or escaping destinations, no high or go-w mode bits)
-        # that keeps modes exact, so they match MANIFEST.v2.
+        # that keeps modes exact, so they match MANIFEST.v2. It does not check
+        # link targets: verify_tree()'s realpath_escapes() is the on-disk
+        # backstop for those (data_filter would refuse the relative links a
+        # venv may have to its allowlisted interpreter link).
         if member.issym() and member.linkname.startswith("/") and allowed_abs.get(rel) != member.linkname:
             raise tarfile.AbsoluteLinkError(member)
         return tarfile.tar_filter(member, dest).replace(uid=None, gid=None, uname=None, gname=None, deep=False)
@@ -533,6 +577,9 @@ def verify_tree(root: str, *, policy: dict, release_id: str) -> dict:
     for rel, target in links.items():
         if link_escapes(rel, target, links, allowed_abs):
             raise Refused(f"symlink {rel} -> {target} escapes the release root")
+    escaped = realpath_escapes(root, links, allowed_abs)
+    if escaped:
+        raise Refused(f"symlink escapes the release root on disk: {escaped[0]}")
     for mp in MOUNT_POINTS:
         if not os.path.isdir(os.path.join(root, mp)) or os.path.islink(os.path.join(root, mp)):
             raise Refused(f"{mp} mount point missing")
@@ -551,13 +598,31 @@ def release_dir(path: str, releases: str = RELEASES_DIR) -> str:
     return real
 
 
+def record_problem(rec: dict, rid: str, policy_sha256: str) -> str:
+    """Outside test mode only production records count (m-2): verified with
+    test mode off, under the policy file installed now, for a plain commit id.
+    A host that was ever in test mode (e.g. a re-purposed staging VM) keeps no
+    activatable harness release."""
+    if rec.get("test_mode") is not False:
+        return "was verified in test mode (or the record predates the test_mode field)"
+    if rec.get("policy_sha256") != policy_sha256:
+        return "was verified under another trust policy than the one installed now (re-verify it)"
+    if not _COMMIT.fullmatch(rid):
+        return "has a harness variant id"
+    return ""
+
+
 def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
-                  releases: str = RELEASES_DIR, check_owner: bool = True, full: bool = True) -> dict:
+                  releases: str = RELEASES_DIR, check_owner: bool = True, full: bool = True,
+                  test: bool | None = None, policy_sha256: str | None = None) -> dict:
     """full=True: verified record + complete tree walk (F3/F5).
     full=False (gate, record-activation; lap-activate runs the full check on the
     same release first): verified record + RELEASE.json + MANIFEST.v2 digests,
     no tree walk. Either way RELEASE.json (release_index, commit) must be the
-    exact file that was verified at install time."""
+    exact file that was verified at install time. Outside test mode the
+    installed policy must be the formal one and the record a production record
+    (record_problem)."""
+    test = test_mode() if test is None else test
     rel = release_dir(path, releases)
     rid = os.path.basename(rel)
     rec_file = record_path(state_dir, rid)
@@ -567,6 +632,11 @@ def check_release(path: str, *, policy: dict, state_dir: str = STATE_DIR,
         trusted_path(rec_file)
         trusted_path(rel)
     rec = json.load(open(rec_file, encoding="utf-8"))
+    if not test:
+        lint_policy(policy, allow_test_refs=False)
+        problem = record_problem(rec, rid, sha256_file(POLICY_PATH) if policy_sha256 is None else policy_sha256)
+        if problem:
+            raise Refused(f"{rid} {problem}; refused outside test mode")
     if full:
         info = verify_tree(rel, policy=policy, release_id=rid)
     else:
@@ -647,6 +717,12 @@ def lint_unit(name: str, text: str) -> None:
     if name not in UNITS:
         raise Refused(f"unit {name} is not in the allowlist")
     entries = _unit_sections(text)
+    for sec, key, value in entries:
+        # m-4: no hook that starts an arbitrary system unit (e.g. debug-shell.service)
+        if sec == "Unit" and key in ("OnFailure", "OnSuccess"):
+            for other in value.split():
+                if other not in UNITS:
+                    raise Refused(f"{name}: {key}={other} not allowlisted")
     if name.endswith(".timer"):
         for sec, key, value in entries:
             if sec not in ("Unit", "Timer", "Install"):
@@ -665,6 +741,15 @@ def lint_unit(name: str, text: str) -> None:
         if bad in svc:
             raise Refused(f"{name}: {bad}= is not allowed")
     root = user in ("", "root")
+    if not root:
+        # m-4: the lap unit gets no capabilities and no group beyond lap
+        for key in ("AmbientCapabilities", "CapabilityBoundingSet", "SupplementaryGroups"):
+            granted = [v for v in svc.get(key, []) if v]
+            if granted:
+                raise Refused(f"{name}: {key}={granted[-1]} is not allowed for the lap unit (must be empty)")
+        group = (svc.get("Group") or [""])[-1]
+        if group not in ("", "lap"):
+            raise Refused(f"{name}: Group={group} is not allowed for the lap unit (lap)")
     for key in EXEC_KEYS:
         for value in svc.get(key, []):
             if not value:
@@ -733,6 +818,19 @@ def production_lint() -> list:
             problems.append("T0 files differ from the recorded hashes (t0.sha256)")
     except OSError:
         problems.append("no recorded T0 hashes (t0.sha256)")
+    try:
+        policy_sha256 = sha256_file(POLICY_PATH)
+    except OSError:
+        policy_sha256 = ""
+    verified = os.path.join(STATE_DIR, "verified")
+    for n in sorted(os.listdir(verified)) if os.path.isdir(verified) else []:
+        try:
+            problem = record_problem(json.load(open(os.path.join(verified, n), encoding="utf-8")),
+                                     n[:-len(".json")] if n.endswith(".json") else n, policy_sha256)
+        except (OSError, ValueError, AttributeError) as e:
+            problem = f"is unreadable ({e})"
+        if problem:
+            problems.append(f"verified record {n} {problem} (remove it, or re-verify the release)")
     for n in sorted(UNITS):
         p = os.path.join(SYSTEMD_DIR, n)
         try:
@@ -807,8 +905,15 @@ def main(argv: list) -> int:
             print(info["release_index"])
             return 0
         if cmd == "gate":
+            if not args or args[0].startswith("--"):
+                raise Refused("usage: gate <release-dir> [--allow-downgrade --reason TEXT]")
             allow = "--allow-downgrade" in args
-            reason = args[args.index("--reason") + 1] if "--reason" in args else ""
+            reason = ""
+            if "--reason" in args:
+                i = args.index("--reason")
+                if i + 1 >= len(args) or i == 0:
+                    raise Refused("usage: gate <release-dir> [--allow-downgrade --reason TEXT] (--reason needs text)")
+                reason = args[i + 1]
             info = check_release(args[0], policy=load_policy(for_signature=False), full=False)
             gate(info, state_dir=STATE_DIR, allow_downgrade=allow, reason=reason)
             return 0

@@ -8,10 +8,11 @@
 #       Host configuration: systemd units (linted: no root ExecStart* outside
 #       /usr/local/sbin), app.env (key allowlist), Caddyfile, state directories.
 #       production additionally requires the production lint (no test mode).
-#   lap-install-host --upgrade-tools <release-dir>
+#   lap-install-host --upgrade-tools [--allow-downgrade --reason TEXT] <release-dir>
 #       Replace the T0 tools and the trust policy with the copies in a verified
-#       release. Runs as the ALREADY INSTALLED lap-install-host; the new policy
-#       must be the formal one. Records old and new hashes (audit log, t0.sha256).
+#       release whose release_index passes the F7 gate (as for activation).
+#       Runs as the ALREADY INSTALLED lap-install-host; the new policy must be
+#       the formal one. Records old and new hashes (audit log, t0.sha256).
 #   lap-install-host --production-lint
 #       F8: fails while /etc/language-ai/test-mode exists, the policy is not the
 #       formal one, a T0 file changed, or an installed unit is not lint-clean.
@@ -38,8 +39,21 @@ if [ "${1:-}" = --production-lint ]; then
 fi
 
 if [ "${1:-}" = --upgrade-tools ]; then
-  rel="$(readlink -f "${2:?usage: lap-install-host --upgrade-tools <release-dir>}")"
+  shift
+  gate_extra=()
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      --allow-downgrade) gate_extra+=(--allow-downgrade); shift ;;
+      --reason) [ $# -gt 2 ] && [ -n "${2:-}" ] || die "--reason needs text"; gate_extra+=(--reason "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# = 1 ] || die "usage: lap-install-host --upgrade-tools [--allow-downgrade --reason TEXT] <release-dir>"
+  rel="$(readlink -f "$1")"
   "$verify" check "$rel" >/dev/null || die "refusing --upgrade-tools: $rel is not a verified release"
+  # F7 for T0 itself (m-3): an older verified release must not roll the
+  # verifier back unless the downgrade is authorized (audited by the gate).
+  "$verify" gate "$rel" "${gate_extra[@]}" || die "refusing --upgrade-tools: $(basename "$rel") is below min_release_index"
   "$verify" lint-policy --formal "$rel/deploy/host/trust/policy.json" || die "refusing --upgrade-tools: the release's trust policy is not the formal policy"
   for t in "${t0_tools[@]}"; do
     [ -f "$rel/deploy/host/bin/$t" ] && [ ! -L "$rel/deploy/host/bin/$t" ] || die "refusing --upgrade-tools: $t missing in $rel"

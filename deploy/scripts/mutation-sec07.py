@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SEC-07 mutation tests: disable one security check at a time in a copy of
-deploy/host/bin/lap-verify-release and require test_verify_release.py to FAIL.
+deploy/host/bin/lap-verify-release (or deploy/scripts/t0-bootstrap.py) and
+require test_verify_release.py to FAIL.
 A mutant that survives (tests still pass) means a regression would go unnoticed.
 
   python3 deploy/scripts/mutation-sec07.py      # exit 1 if any mutant survives
@@ -17,6 +18,9 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "host", "bin", "lap-verify-release")
 TESTS = os.path.join(HERE, "test_verify_release.py")
+BOOTSTRAP = os.path.join(HERE, "t0-bootstrap.py")
+TARGETS = {"verifier": (TOOL, "LAP_VERIFY_RELEASE", "lap-verify-release"),
+           "bootstrap": (BOOTSTRAP, "LAP_T0_BOOTSTRAP", "t0-bootstrap.py")}
 
 MUTANTS = [
     ("F1 signature: subject digest not compared", '(digest in subjects, "tarball sha256', '(True, "tarball sha256'),
@@ -47,23 +51,83 @@ MUTANTS = [
     ("F2 lint: root units may run release code", "            if privileged and not (", "            if False and not ("),
     ("F2 lint: root env files not allowlisted", "        if \"=\" not in line or not APP_ENV_KEY.fullmatch(key):", "        if False:"),
     ("F7 gate: downgrade not refused", "    if idx >= floor:\n        return", "    if True:\n        return"),
+    # review remediation (REVIEW-106-d9ad2c4): F-1 symlink escape through an allowlisted absolute link
+    ("F-1 symlinks: an absolute link reached through a relative one is not carried out",
+     "                ends_absolute = True  # carried out of the inner resolution\n", "                pass\n"),
+    ("F-1 symlinks: components after an absolute link allowed", "        if ends_absolute:\n            return None", "        if False:\n            return None"),
+    ("F-1 backstop: on-disk realpath containment not enforced", '    if escaped:\n        raise Refused(f"symlink escapes', '    if False:\n        raise Refused(f"symlink escapes'),
+    ("F-1 backstop: realpath accepts any target", "if real == base or real.startswith(base + os.sep) or real in interpreters:", "if True:"),
+    # m-2 test-mode state outside test mode
+    ("m-2 record: test-mode record accepted outside test mode", 'if rec.get("test_mode") is not False:', "if False:"),
+    ("m-2 record: policy digest not compared", 'if rec.get("policy_sha256") != policy_sha256:', "if False:"),
+    ("m-2 record: variant id accepted outside test mode", '    if not _COMMIT.fullmatch(rid):\n        return "has a harness variant id"', '    if False:\n        return "has a harness variant id"'),
+    ("m-2 check: installed policy need not be formal outside test mode", "        lint_policy(policy, allow_test_refs=False)\n        problem", "        problem"),
+    ("m-2 check: record problems ignored", '        if problem:\n            raise Refused(f"{rid} {problem}', '        if False:\n            raise Refused(f"{rid} {problem}'),
+    ("m-2 production-lint: verified records not scanned", '        if problem:\n            problems.append(f"verified record', '        if False:\n            problems.append(f"verified record'),
+    # m-4 unit lint
+    ("m-4 lint: OnFailure=/OnSuccess= to any unit", 'if sec == "Unit" and key in ("OnFailure", "OnSuccess"):', "if False:"),
+    ("m-4 lint: capabilities / supplementary groups for the lap unit", "            if granted:\n", "            if False:\n"),
+    ("m-4 lint: any Group= for the lap unit", '        if group not in ("", "lap"):', "        if False:"),
+    # m-1: the reviewer's surviving mutants with a real test gap (ids from the review)
+    ("R1 light check: release_json_sha256 not compared",
+     '            or rec.get("release_json_sha256") != sha256_file(os.path.join(rel, RELEASE_JSON))):', "            ):"),
+    ("R2 light check: MANIFEST.v2 digest vs RELEASE.json skipped",
+     'if info.get("release_id") != rid or sha256_file(os.path.join(rel, MANIFEST)) != info.get("manifest_sha256"):', 'if info.get("release_id") != rid:'),
+    ("R14 lint: unit set need not equal the allowlist", "    if set(names) != UNITS:", "    if False:"),
+    ("R16 lint: '!' prefix not privileged", 'privileged = root or "+" in prefixes or "!" in prefixes', 'privileged = root or "+" in prefixes'),
+    ("R17 lint: timer Unit= not allowlisted", 'if sec == "Timer" and key == "Unit" and value not in UNITS:', "if False:"),
+    ("R30 manifest: arch not checked", "    if info.get(\"arch\") != platform.machine():", "    if False:"),
+    ("R31 manifest: release_id vs directory not checked",
+     "    if info.get(\"release_id\") != release_id or os.path.basename(root) != release_id:", "    if False:"),
+    ("R31b manifest: directory name not compared", " or os.path.basename(root) != release_id:", ":"),
+    ("R32 manifest: mount-point dirs not required",
+     "        if not os.path.isdir(os.path.join(root, mp)) or os.path.islink(os.path.join(root, mp)):", "        if False:"),
+    ("R33 manifest: TOP_FILES regular/non-writable not checked",
+     '        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o022:\n            raise Refused(f"{name} is not',
+     '        if False:\n            raise Refused(f"{name} is not'),
+    ("R35 policy: gh path need not be absolute", 'if not isinstance(gh, str) or not gh.startswith("/"):', "if not isinstance(gh, str):"),
+    ("R38 production-lint: test-mode marker ignored", "    if os.path.lexists(TEST_MODE_FILE):", "    if False:"),
+    ("R39 production-lint: unit drop-ins ignored", "            if os.path.lexists(drop_in_dir):", "            if False:"),
+    ("R40 trusted_path: group/other-writable parents accepted", "        if dst.st_uid != 0 or dst.st_mode & 0o022:", "        if False:"),
+    ("R21 gh: --deny-self-hosted-runners dropped from the command", '"--deny-self-hosted-runners", "--format", "json"]', '"--format", "json"]'),
+    ("R22 gh: non-zero exit ignored", "    if r.returncode != 0:\n        tail", "    if False:\n        tail"),
+    ("R28 unpack: second-line extraction filter disabled",
+     "tf.extractall(incoming, members=members, filter=_extract_filter(allowed_abs_links(policy), top))",
+     'tf.extractall(incoming, members=members, filter="fully_trusted")'),
+    ("N-2 gate: --reason without text not refused", "                if i + 1 >= len(args) or i == 0:", "                if False:"),
+    # t0-bootstrap.py (B3/B4 of the review, B1/B5/B7 for completeness)
+    ("B1 bootstrap: harness_variant flag ignored", ' and not info.get("harness_variant"))', ")", "bootstrap"),
+    ("B3 bootstrap: MANIFEST.v2 vs RELEASE.json not compared",
+     'if hashlib.sha256(manifest_bytes).hexdigest() != info.get("manifest_sha256"):', "if False:", "bootstrap"),
+    ("B4 bootstrap: T0 file digest vs MANIFEST.v2 not compared",
+     'if manifest.get(rel, ("", "", ""))[0] != "f" or manifest[rel][2] != digest:', "if False:", "bootstrap"),
+    ("B5 bootstrap: policy lint result ignored", "    if r.returncode != 0:\n        shutil.rmtree", "    if False:\n        shutil.rmtree", "bootstrap"),
+    ("B7 bootstrap: lint-policy without --formal", '"lint-policy", "--formal",', '"lint-policy",', "bootstrap"),
 ]
 
 
 def main():
-    src = open(TOOL, encoding="utf-8").read()
-    env = dict(os.environ)
+    sources = {k: open(v[0], encoding="utf-8").read() for k, v in TARGETS.items()}
     rows, survived = [], 0
     with tempfile.TemporaryDirectory() as d:
-        for label, old, new in MUTANTS:
+        for label, old, new, *target in MUTANTS:
+            target = target[0] if target else "verifier"
+            src, (_, var, name) = sources[target], TARGETS[target]
             if src.count(old) != 1:
                 rows.append((label, f"MUTATION NOT APPLICABLE ({src.count(old)} matches)"))
                 survived += 1
                 continue
-            path = os.path.join(d, "lap-verify-release")
+            # A fresh directory per mutant and no bytecode: the tests load the
+            # tool with SourceFileLoader, whose __pycache__ entry (keyed by
+            # mtime and size) could otherwise hand a mutant the previous
+            # mutant's code.
+            path = os.path.join(d, str(len(rows)), name)
+            os.makedirs(os.path.dirname(path))
             with open(path, "w", encoding="utf-8") as f:
                 f.write(src.replace(old, new))
-            env["LAP_VERIFY_RELEASE"] = path
+            env = {k: v for k, v in os.environ.items() if k not in ("LAP_VERIFY_RELEASE", "LAP_T0_BOOTSTRAP")}
+            env[var] = path
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
             r = subprocess.run([sys.executable, TESTS], env=env, capture_output=True, text=True)
             failed = [line.split()[1] for line in r.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
             if r.returncode == 0:
