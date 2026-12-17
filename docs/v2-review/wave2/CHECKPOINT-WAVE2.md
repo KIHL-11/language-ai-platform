@@ -151,3 +151,9 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 测试：CORE 套件 1199/0/9/16（双架构），FULL 1215/9；validate-core-release 14/14；validate-deployment（FULL）150/150。
 - 风险：eng-to-ipa 为 sdist，构建后端未哈希锁定；uv 0.13.17 冷缓存构建 FULL 可能失败（未验证）。CORE 未在 systemd/Caddy/PG 下运行。
 - 增量复审（38c440c..c9e824a，含第三轮 SEC-07 与 A2）进行中。
+
+## 增量复审 38c440c..c9e824a — 被 Owner 停止（2026-12-17）
+
+- 绑定 c9e824a 的合并增量复审（第三轮 SEC-07 + Lane A2）在完成前被 Owner 手动停止，未产出结论。
+- 因此第三轮修复（a605cbf）与 Lane A2（c9e824a）均为**未复审**状态。按规则，未经 Owner 明确要求不重新启动该复审。
+- #106 保持 Draft，HEAD c9e824a，CI 30/30。SEC-07 保持 OPEN。
