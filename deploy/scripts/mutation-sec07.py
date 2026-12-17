@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """SEC-07 mutation tests: disable one security check at a time in a copy of
 deploy/host/bin/lap-verify-release (or deploy/scripts/t0-bootstrap.py) and
-require test_verify_release.py to FAIL.
+require test_verify_release.py to FAIL; likewise deploy/scripts/check-uv-pins.py
+against test_check_uv_pins.py.
 A mutant that survives (tests still pass) means a regression would go unnoticed.
 
   python3 deploy/scripts/mutation-sec07.py      # exit 1 if any mutant survives
@@ -19,8 +20,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "host", "bin", "lap-verify-release")
 TESTS = os.path.join(HERE, "test_verify_release.py")
 BOOTSTRAP = os.path.join(HERE, "t0-bootstrap.py")
-TARGETS = {"verifier": (TOOL, "LAP_VERIFY_RELEASE", "lap-verify-release"),
-           "bootstrap": (BOOTSTRAP, "LAP_T0_BOOTSTRAP", "t0-bootstrap.py")}
+UV_PINS = os.path.join(HERE, "check-uv-pins.py")
+TARGETS = {"verifier": (TOOL, "LAP_VERIFY_RELEASE", "lap-verify-release", TESTS),
+           "bootstrap": (BOOTSTRAP, "LAP_T0_BOOTSTRAP", "t0-bootstrap.py", TESTS),
+           "uvpins": (UV_PINS, "LAP_CHECK_UV_PINS", "check-uv-pins.py", os.path.join(HERE, "test_check_uv_pins.py"))}
 
 MUTANTS = [
     ("F1 signature: subject digest not compared", '(digest in subjects, "tarball sha256', '(True, "tarball sha256'),
@@ -170,6 +173,35 @@ MUTANTS = [
     ("A6 production-lint: *.tmp-* leftovers not named", '        if ".tmp-" in n:\n            problems.append(', '        if False:\n            problems.append('),
     ("N-a check: no hint at a staged record", '        hint = " - a re-stamped record is staged', '        hint = "" if True else " - a re-stamped record is staged'),
     ("N-a production-lint: staged records not named", '        if n.endswith(".json.next"):\n            problems.append(', '        if False:\n            problems.append('),
+    # fix round after the 7851545 delta review (reviewer mutants C1, C8, C9, U1, U-1)
+    ("N-a6 read: staged record owner/mode not checked (check_owner)",
+     "        if check_owner and (st.st_uid != 0 or st.st_mode & 0o022):", "        if False:"),
+    ("N-a6 commit: parents of the staged records (verified/) not checked",
+     "            if check_owner:  # the parents", "            if False:  # the parents"),
+    ("N-a5 commit: existing quarantine/ mode not forced to 0700", "        os.chmod(qdir, 0o700)\n", ""),
+    ("N-a5 production-lint: quarantined records not reported",
+     "    names = sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []", "    names = []"),
+    ("uv pins: *.yaml workflows not scanned",
+     '\n                   + glob.glob(os.path.join(root, ".github/workflows/*.yaml"))', "", "uvpins"),
+    ("uv pins: composite actions not scanned",
+     '\n                   + glob.glob(os.path.join(root, ".github/actions/**/action.yml"), recursive=True)', "", "uvpins"),
+    ("uv pins: matrix entry without its checksum accepted (U-1)", "                    if not val:", "                    if False:", "uvpins"),
+    ("uv pins: no include entries accepted", "                if not entries:", "                if False:", "uvpins"),
+    ("uv pins: matrix axis accepted", "            problems.append(f\"line {k + 1}: matrix axis", "            (f\"line {k + 1}: matrix axis", "uvpins"),
+    ("uv pins: matrix of the whole file read (not the job's)",
+     "                entries, problems = matrix_entries(lines, *job_range(lines, i), key)",
+     "                entries, problems = matrix_entries(lines, 0, len(lines), key)", "uvpins"),
+    ("uv pins: owner/repo matched case-sensitively", r'_USES = re.compile(r"^(\s*)(-\s+)?uses:\s*" + _REPO, re.I)',
+     r'_USES = re.compile(r"^(\s*)(-\s+)?uses:\s*" + _REPO)', "uvpins"),
+    ("uv pins: flow-mapping steps not checked", "            if _FLOW.match(line):", "            if False:", "uvpins"),
+    ("uv pins: multi-line flow mapping accepted", '                if "}" not in line.split("uses:", 1)[1]:', "                if False:", "uvpins"),
+    ("uv pins: pip/pipx/script install of uv accepted", "            if _OTHER_INSTALL.search(code):", "            if False:", "uvpins"),
+    ("uv pins: vacuous run (no setup-uv) accepted", "    if not seen:\n", "    if False:\n", "uvpins"),
+    ("uv pins: literal checksum need not be a pinned value", "            elif not _HEX.fullmatch(c) or c not in sums.values():",
+     "            elif not _HEX.fullmatch(c):", "uvpins"),
+    ("uv pins: version not compared", "            if v != version:", "            if False:", "uvpins"),
+    ("uv pins: matrix value need not match its arch", "                    elif arch not in sums or val != sums[arch]:",
+     "                    elif arch not in sums or val not in sums.values():", "uvpins"),
     # t0-bootstrap.py (B3/B4 of the review, B1/B5/B7 for completeness)
     ("B1 bootstrap: harness_variant flag ignored", ' and not info.get("harness_variant"))', ")", "bootstrap"),
     ("B3 bootstrap: MANIFEST.v2 vs RELEASE.json not compared",
@@ -187,7 +219,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         for label, old, new, *target in MUTANTS:
             target = target[0] if target else "verifier"
-            src, (_, var, name) = sources[target], TARGETS[target]
+            src, (_, var, name, tests) = sources[target], TARGETS[target]
             if src.count(old) != 1:
                 rows.append((label, f"MUTATION NOT APPLICABLE ({src.count(old)} matches)"))
                 survived += 1
@@ -200,10 +232,10 @@ def main():
             os.makedirs(os.path.dirname(path))
             with open(path, "w", encoding="utf-8") as f:
                 f.write(src.replace(old, new))
-            env = {k: v for k, v in os.environ.items() if k not in ("LAP_VERIFY_RELEASE", "LAP_T0_BOOTSTRAP")}
+            env = {k: v for k, v in os.environ.items() if k not in [t[1] for t in TARGETS.values()]}
             env[var] = path
             env["PYTHONDONTWRITEBYTECODE"] = "1"
-            r = subprocess.run([sys.executable, TESTS], env=env, capture_output=True, text=True)
+            r = subprocess.run([sys.executable, tests], env=env, capture_output=True, text=True)
             failed = [line.split()[1] for line in r.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
             if r.returncode == 0:
                 survived += 1
