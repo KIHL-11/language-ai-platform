@@ -35,7 +35,7 @@ source the bootstrap installs (E12). It runs with the system interpreter
       production records only - test_mode false, same policy_sha256, no variant)
   record-activation <new> [<previous>]                   F7 min_release_index
   lint-units <dir> | lint-env <file> | lint-policy [--formal] <file>
-  production-lint              F8: no test mode, formal policy, T0 intact
+  production-lint              F8: no test mode, formal policy, T0 intact (warns about quarantine/)
   hash-t0                      sha256 of every T0 file (bootstrap record)
   build-manifest <release-dir> used by build-release.sh (same code as checks)
 
@@ -1163,6 +1163,16 @@ def production_lint() -> list:
     return problems
 
 
+def production_lint_warnings() -> list:
+    """Informational, never a failure: records commit-restamp quarantined
+    (N-a2) wait under <state>/quarantine/ for a decision by hand."""
+    qdir = os.path.join(STATE_DIR, "quarantine")
+    names = sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []
+    return [f"quarantine/{n} is a staged record whose release was missing at --finish-restamp; nothing reads it "
+            "(if the release is back, reverify it - never copy the file into verified/; otherwise remove it by "
+            "hand; deploy/README.md, recovery from quarantine)" for n in names]
+
+
 # ---------------------------------------------------------------- CLI
 def bundle_suffix(path: str) -> str:
     """gh accepts a bundle only with a .json or .jsonl name."""
@@ -1296,6 +1306,8 @@ def main(argv: list) -> int:
             problems = production_lint()
             for p in problems:
                 log("PRODUCTION LINT: " + p)
+            for p in production_lint_warnings():  # reported, but the exit status is the problems' alone
+                log("PRODUCTION LINT WARNING: " + p)
             return 1 if problems else 0
         if cmd == "hash-t0":
             sys.stdout.write(hash_t0())

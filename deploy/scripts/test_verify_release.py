@@ -1165,6 +1165,90 @@ class PolicyChange(unittest.TestCase):
             self.commit()
         self.assertIn(True, synced)
 
+    def commit_as_root(self, uid=0, mode=None):
+        """commit_restamp(check_owner=True) without root (reviewer ownerprobe):
+        the policy loader and trusted_path are replaced (trusted_path records
+        what it was asked to check), and fstat of a staged record reports the
+        given owner (and permission bits). Returns (result, trusted_path calls)."""
+        from unittest import mock
+        real_fstat, verified, calls = os.fstat, os.path.join(self.state, "verified"), []
+        staged = {(st.st_dev, st.st_ino) for st in (os.stat(os.path.join(verified, n))
+                                                     for n in os.listdir(verified) if n.endswith(".next"))}
+
+        def fstat(fd):
+            st = real_fstat(fd)
+            if (st.st_dev, st.st_ino) not in staged:
+                return st
+            f = list(st[:10])
+            f[0] = stat.S_IFMT(st.st_mode) | (stat.S_IMODE(st.st_mode) if mode is None else mode)
+            f[4] = uid
+            return os.stat_result(f)
+        with mock.patch.object(V, "trusted_path", lambda p, **k: calls.append(os.path.abspath(p))), \
+             mock.patch.object(V, "load_policy", lambda *a, **k: POLICY), \
+             mock.patch.object(V.os, "fstat", fstat):
+            done = V.commit_restamp(state_dir=self.state, releases=self.releases, policy_path=self.new,
+                                    test=False, check_owner=True)
+        return done, calls
+
+    def test_commit_as_root_refuses_a_staged_record_not_root_owned_or_writable(self):
+        # N-a6 (reviewer mutant C1): the owner/mode check of _read_staged
+        V.write_restamped(self.restamp([self.root]), self.state)
+        before = self.record()
+        for uid, mode in ((1000, 0o644), (0, 0o664), (0, 0o646), (0, 0o666)):
+            with self.assertRaisesRegex(V.Refused, re.escape(f"verified/{COMMIT}.json.next") +
+                                        " is not root-owned or is writable by group/other", msg=(uid, oct(mode))):
+                self.commit_as_root(uid=uid, mode=mode)
+            self.assertTrue(os.path.exists(self.staged(COMMIT)))
+            self.assertEqual(self.record(), before)
+        done, calls = self.commit_as_root(uid=0, mode=0o644)
+        self.assertEqual([os.path.basename(p) for p in done["moved"]], [COMMIT + ".json.next"])
+        # reviewer mutant C8: the parents of the staged records (verified/) are
+        # checked as root-owned, and so is the release the record is checked for
+        self.assertIn(os.path.abspath(os.path.join(self.state, "verified")), calls)
+        self.assertIn(os.path.abspath(self.root), calls)
+        self.chk(self.new)
+
+    def test_commit_forces_the_quarantine_directory_to_0700(self):
+        # reviewer mutant C9: a quarantine/ that already exists with a wider
+        # mode (made by hand, or by an older tool) is tightened, not reused as is
+        import shutil
+        other = self.second_release()
+        V.write_restamped(self.restamp([self.root, other]), self.state)
+        shutil.rmtree(other)
+        qdir = os.path.join(self.state, "quarantine")
+        os.mkdir(qdir)
+        os.chmod(qdir, 0o755)
+        done = self.commit()
+        self.assertEqual(len(done["quarantined"]), 1)
+        self.assertEqual(stat.S_IMODE(os.stat(qdir).st_mode), 0o700)
+
+    def test_production_lint_warns_about_quarantined_records(self):
+        # NIT: a quarantined record is reported (with the recovery pointer) but
+        # never fails production-lint by itself
+        import contextlib
+        import shutil
+        from unittest import mock
+        other = self.second_release()
+        V.write_restamped(self.restamp([self.root, other]), self.state)
+        shutil.rmtree(other)
+        saved = V.STATE_DIR, V.POLICY_PATH
+        V.STATE_DIR, V.POLICY_PATH = self.state, self.new
+        try:
+            self.assertEqual(V.production_lint_warnings(), [])
+            [q] = self.commit()["quarantined"]
+            [w] = V.production_lint_warnings()
+            self.assertIn(f"quarantine/{os.path.basename(q)}", w)
+            self.assertIn("reverify", w)
+            self.assertIn("deploy/README.md", w)
+            self.assertFalse([p for p in V.production_lint() if "quarantine" in p])  # not a problem
+            for problems, rc in (([], 0), (["x"], 1)):  # the exit status is the problems' alone
+                err = io.StringIO()
+                with mock.patch.object(V, "production_lint", lambda: problems), contextlib.redirect_stderr(err):
+                    self.assertEqual(V.main(["production-lint"]), rc)
+                self.assertIn("PRODUCTION LINT WARNING: quarantine/" + os.path.basename(q), err.getvalue())
+        finally:
+            V.STATE_DIR, V.POLICY_PATH = saved
+
     def test_production_lint_names_write_leftovers(self):
         # A6: a *.tmp-* leftover is named as such, not as an unreadable record
         saved = V.STATE_DIR, V.POLICY_PATH
