@@ -221,3 +221,10 @@ Lane A 和 A2 串行，因为两者都会改动 `deploy-validate.yml` 和 `build
 - 新 NIT：U-3 检查器漏看矩阵轴（`arch: [..]` + 仅部分 include 时某组合为空校验和；release-build 守卫在运行时拦截）；U-4 若干仍能通过的 uv 安装写法（当前仓库均不存在）；U-5 两个 fail-closed 误报。
 - 计数：94 OK；121/121；13 OK；11 OK；所有复审员脚本结果不变或全杀；新 14 变异 14/14；CI 34/34；VM ×4 150/0。
 - 状态：#106 代码层面剩余仅 NIT；SEC-07 剩余工作为 Owner 决定（R-1、生产 CORE 构建方式、A2-1）与 Codex 复审，以及正式 main/`v*` 证明路径的首次验证。
+
+## Lane A 暂停（Owner 决定，2026-12-19）
+
+- #106 停在 HEAD `b5c7e2c6ff0bed2f564b59bfca5eff8c6109f551`，Draft，CI 34/34；最新独立复审 APPROVE-WITH-NITS（仅 NIT：U-3/U-4/U-5）。
+- 不再启动修复或复审轮，直到 Owner 另行指示。
+- 待 Owner / Codex：R-1 仓库规则；生产 CORE 构建方式；A2-1；Codex 复审；正式 main/`v*` 证明路径首次验证。SEC-07 保持 OPEN；原生 `security_review` 仍为 null。
+- 其他 lane：#122 Draft（已复审，待 Codex 与 Owner）；#110 待真机验收（8931165）；Lane D 等待外部输入；A7/A9 待 Owner 裁定。
