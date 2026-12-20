@@ -55,15 +55,16 @@ def test_json_parser_extracts_outer_json_from_surrounding_text():
 def test_mock_mode_without_injected_client_returns_mock_analysis(monkeypatch):
     monkeypatch.setenv("AI_MODE", "mock")
     monkeypatch.setattr(
-        "services.ai.lesson_analyzer.llm.chat",
+        "services.ai.llm_client.llm.chat",
         lambda messages: (_ for _ in ()).throw(AssertionError("LLM must not be called")),
     )
     sentence = {"id": 1, "text": "Local lesson.", "start": 0.0, "end": 1.0}
 
     analyzed = analyze_sentences([sentence], "en")
 
-    assert analyzed[0]["translation"] == "Mock translation: Local lesson."
-    assert analyzed[0]["ai_status"] == "ok"
+    assert analyzed[0]["translation"] == ""
+    assert analyzed[0]["ai_status"] == "failed"
+    assert not analyzed[0]["chunks"] and not analyzed[0]["keywords"]
 
 
 def test_injected_client_takes_precedence_over_mock_mode(monkeypatch):

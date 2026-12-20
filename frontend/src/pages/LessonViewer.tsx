@@ -1,3 +1,4 @@
+import { summary } from '../types/analysis'
 import { useCallback, useState } from 'react'
 
 import SentenceCard from '../components/SentenceCard'
@@ -17,18 +18,6 @@ interface LessonViewerProps {
     isTraining: boolean,
     state: TrainingSessionState,
   ) => void
-}
-
-const AI_STATUS_LABELS: Record<Lesson['ai']['status'], string> = {
-  complete: 'Complete',
-  partial: 'Partial',
-  failed: 'Failed',
-}
-
-const AI_STATUS_STYLES: Record<Lesson['ai']['status'], string> = {
-  complete: 'bg-[#e2eee9] text-[#135c4e]',
-  partial: 'bg-[#fff1d6] text-[#8a5707]',
-  failed: 'bg-[#fbe7e5] text-[#9d241b]',
 }
 
 export default function LessonViewer({
@@ -110,8 +99,8 @@ export default function LessonViewer({
           <div>
             <dt className="text-xs text-[#66726e]">AI status</dt>
             <dd className="mt-1">
-              <span className={`inline-flex px-2 py-1 text-xs font-semibold ${AI_STATUS_STYLES[lesson.ai.status]}`}>
-                {AI_STATUS_LABELS[lesson.ai.status]}
+              <span className={`inline-flex px-2 py-1 text-xs font-semibold bg-[#eff3f2] text-[#24352f]`}>
+                {summary(lesson)}
               </span>
             </dd>
           </div>
@@ -164,7 +153,7 @@ export default function LessonViewer({
 
         <div className="space-y-5">
           {lesson.sentences.map((sentence) => (
-            <SentenceCard key={sentence.id} sentence={sentence} />
+            <SentenceCard key={sentence.id} sentence={sentence} analysis={lesson.analysis?.[sentence.id]} />
           ))}
         </div>
       </section>

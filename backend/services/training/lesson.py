@@ -1,7 +1,8 @@
 import uuid
 
-from services.ai.translator import translate_sentences
-from services.ai.llm_client import llm
+from services.ai.lesson_analyzer import analyze_with_status
+from services.ai.mock_provider import MockAIProvider
+from services.ai.runtime import Runtime
 from services.schemas.lesson import Lesson
 
 
@@ -45,16 +46,19 @@ def create_lesson(
     audio_url=None,
     source="subtitles",
     llm_client=None,
+    owner_scope=None,
 ):
     normalized = _normalize_sentences(sentences)
-    analyzed = translate_sentences(
+    if len({s["id"] for s in normalized}) != len(normalized):
+        raise ValueError("Duplicate sentence ID")
+    analyzed, analysis = analyze_with_status(
         normalized,
         target_language=target_language,
         source_language=source_language,
         llm_client=llm_client,
     )
 
-    effective_client = llm_client if llm_client is not None else llm
+    provider = getattr(llm_client, "provider", None) or ("mock" if MockAIProvider.enabled() else "none")
 
     lesson = Lesson.model_validate(
         {
@@ -68,9 +72,11 @@ def create_lesson(
             "source": source,
             "sentences": analyzed,
             "ai": {
-                "provider": getattr(effective_client, "provider", "unknown"),
+                "provider": provider,
                 "status": _lesson_ai_status(analyzed),
             },
         }
     )
-    return lesson.model_dump()
+    if owner_scope and provider != "mock":
+        Runtime(owner_scope).record(lesson, analysis)
+    return {**lesson.model_dump(), "analysis": {k: v.model_dump(mode="json") for k, v in analysis.items()}}

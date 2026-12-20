@@ -138,6 +138,19 @@ test('F2 Shadowing workspace fits with plain text and long tokens', async ({ pag
 })
 
 test('F3 Listening workspace fits with plain text and long tokens', async ({ page, isMobile }) => {
+  // F3 needs Save/Saved labels for layout. Project only hand-authored cards into
+  // this page's candidate list. The real empty API result is checked in seed().
+  const response = await page.request.get('/api/study-bank/items', { params: { user_id: LEARNER_ID } })
+  expect(response.ok()).toBe(true)
+  const { items } = await response.json() as { items: { id: string, provenance: { library_item_id: string }[] }[] }
+  await page.route('**/api/library/items/*/study-candidates?*', async route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2)
+    const candidates = items.filter(item => item.provenance[0].library_item_id === id).map(item => ({
+      ...item, candidate_id: item.id, study_item_id: item.id, already_saved: true,
+      provenance: item.provenance[0], quality: 'review', quality_reasons: [],
+    }))
+    await route.fulfill({ json: { candidates } })
+  })
   await sweep(page, isMobile, step('Listening (workspace, plain)'))
   await sweep(page, isMobile, step('Listening (workspace, long tokens)'), async (label) => {
     await expectLongTokensVisible(page, label)

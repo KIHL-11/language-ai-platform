@@ -1,19 +1,11 @@
+import { analysisLabels, dimensionEntries, type Dimensions } from '../types/analysis'
 import ChunkList from './ChunkList'
 import KeywordList from './KeywordList'
 import type { LessonSentence } from '../types/lesson'
 
 interface SentenceCardProps {
   sentence: LessonSentence
-}
-
-const STATUS_STYLES: Record<LessonSentence['ai_status'], string> = {
-  ok: 'bg-[#e2eee9] text-[#135c4e]',
-  failed: 'bg-[#fbe7e5] text-[#9d241b]',
-}
-
-const STATUS_LABELS: Record<LessonSentence['ai_status'], string> = {
-  ok: 'AI complete',
-  failed: 'AI failed',
+  analysis?: Dimensions
 }
 
 function formatTime(seconds: number): string {
@@ -22,7 +14,7 @@ function formatTime(seconds: number): string {
   return `${minutes}:${remainingSeconds.toFixed(1).padStart(4, '0')}`
 }
 
-export default function SentenceCard({ sentence }: SentenceCardProps) {
+export default function SentenceCard({ sentence, analysis }: SentenceCardProps) {
   return (
     <article className="border border-[#c9d5d0] bg-white">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dfe7e3] px-5 py-3 sm:px-6">
@@ -34,9 +26,11 @@ export default function SentenceCard({ sentence }: SentenceCardProps) {
             {formatTime(sentence.start)} - {formatTime(sentence.end)}
           </span>
         </div>
-        <span className={`px-2 py-1 text-xs font-medium ${STATUS_STYLES[sentence.ai_status]}`}>
-          {STATUS_LABELS[sentence.ai_status]}
-        </span>
+        <div className="flex flex-wrap gap-2 text-xs">
+          {analysis ? dimensionEntries(analysis).map(([field, value]) => (
+            <span key={field}>{field} · {analysisLabels[value.status]}</span>
+          )) : '历史分析 · 来源未经验证'}
+        </div>
       </header>
 
       <div className="px-5 py-5 sm:px-6 sm:py-6">

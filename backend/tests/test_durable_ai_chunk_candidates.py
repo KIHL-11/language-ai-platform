@@ -10,6 +10,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+
 from fastapi.testclient import TestClient
 
 import app as app_module
@@ -41,6 +42,7 @@ from services.study_bank.postgres import PostgresOwnerScopedStudyBankRepository
 
 client = TestClient(app_module.app)
 MIGRATIONS = Path(__file__).parents[1] / "migrations" / "postgresql"
+pytestmark = pytest.mark.usefixtures("offline_chunk_source")
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=timezone.utc)
 OWNER_A = "candidate-cloud-a"
 OWNER_B = "candidate-cloud-b"
@@ -58,12 +60,14 @@ class MutableClock:
 
 
 class CountingMockAdapter(DeterministicMockChunkAdapter):
+    model_id = "synthetic-storage-fixture"
     def __init__(self):
         self.calls = 0
 
     def propose(self, **kwargs):
         self.calls += 1
-        return super().propose(**kwargs)
+        return [item.model_copy(update={"quality_flags": ["synthetic"]})
+                for item in super().propose(**kwargs)]
 
 
 def _dsn() -> str:
@@ -238,7 +242,7 @@ def _as_owner(owner, candidates, study, library):
 
 def _service(clock, study, library, candidates, adapter=None):
     return CloudAiChunkOrganizerService(
-        library, study, candidates, adapter=adapter, clock=clock
+        library, study, candidates, adapter=adapter or CountingMockAdapter(), clock=clock
     )
 
 

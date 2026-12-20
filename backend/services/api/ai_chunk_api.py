@@ -85,6 +85,8 @@ def _controlled(operation):
     except (AiChunkValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except AiChunkProviderError as exc:
+        if str(exc) == "no_provider_configured":
+            raise HTTPException(503, detail={"code": "no_provider_configured"}) from exc
         raise HTTPException(
             status_code=502,
             detail={"code": "ai_chunk_provider_invalid", "message": str(exc)},

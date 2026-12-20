@@ -44,5 +44,5 @@ export const personalLesson: Lesson = {
     'retell',
     'live_dialogue',
   ],
-  ai: { provider: 'mock', status: 'complete' },
+  ai: { provider: 'synthetic-fixture', status: 'complete' },
 }

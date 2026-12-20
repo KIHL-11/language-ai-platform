@@ -1,5 +1,6 @@
 from typing import Literal
 
+from services.ai.contracts import Dimensions
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -116,3 +117,8 @@ class Lesson(SchemaModel):
         if self.training_order != TRAINING_ORDER:
             raise ValueError("training_order must use the fixed M1 training sequence")
         return self
+
+
+class LessonSubmission(Lesson):
+    # Transport-only. Never serialize analysis into a Library or Study Bank record.
+    analysis: dict[int, Dimensions] | None = Field(default=None, exclude=True)

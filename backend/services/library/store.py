@@ -240,6 +240,9 @@ class LearningLibraryStore:
                 None,
             )
             existing = items[existing_index] if existing_index is not None else None
+            if (existing and lesson.ai.provider == "none"
+                    and existing.lesson.model_dump() != lesson.model_dump()):
+                raise LibraryConflictError("Transcript import would replace an existing lesson")
             now = self._now()
             progress = (
                 validated_progress(progress_value, lesson)

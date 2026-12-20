@@ -5,6 +5,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
+from services.ai.runtime import require_source
 from services.auth.identity import PersonalStorageDependency
 from services.library.access import LibraryAccessDependency
 from services.library.owner_repository import OwnerScopedLibraryRepository
@@ -79,6 +80,7 @@ def _cloud_repository(access) -> tuple[OwnerScopedLibraryRepository, str]:
 def save_library_item(
     request: LibrarySaveRequest, access: LibraryAccessDependency
 ):
+    require_source(request.lesson, f"cloud:{access.owner_user_id}" if access.is_cloud else "personal")
     if access.is_cloud:
         repository, owner_user_id = _cloud_repository(access)
         item = _store_error(

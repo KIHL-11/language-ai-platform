@@ -133,6 +133,19 @@ function parseEnabled(value: unknown): { enabled: boolean } | null {
   return { enabled: value.enabled }
 }
 
+function isAnalysis(value: unknown): value is NonNullable<Lesson['analysis']> {
+  if (!isRecord(value)) return false
+  return Object.values(value).every(d => {
+    if (!isRecord(d) || !isRecord(d.translations) || !d.translations['zh-CN']
+      || !(d.translations.en || d.translations.de)) return false
+    return [d.chunks, d.grammar, d.keywords, ...Object.values(d.translations)].every(v =>
+      isRecord(v) && isRecord(v.meta) && typeof v.status === 'string'
+      && ['mock', 'pending', 'failed', 'unconfigured', 'real_success'].includes(v.status)
+      && (v.status !== 'real_success' || (v.data != null && !!v.meta.model &&
+          !!v.meta.provider && v.meta.provider !== 'mock' && !!v.meta.analyzed_at)))
+  })
+}
+
 function parseLesson(value: unknown): Lesson | null {
   if (!isRecord(value) || !isRecord(value.training_plan) || !isRecord(value.ai)) return null
   const id = stringValue(value.id)
@@ -192,6 +205,7 @@ function parseLesson(value: unknown): Lesson | null {
       live_dialogue: liveDialogue,
     },
     training_order: trainingOrder,
+    ...(isAnalysis(value.analysis) ? { analysis: value.analysis } : {}),
     ai: { provider, status: value.ai.status },
   }
 }

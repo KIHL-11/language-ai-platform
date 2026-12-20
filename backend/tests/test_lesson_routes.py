@@ -16,6 +16,12 @@ from services.api import lesson_api
 client = TestClient(app_module.app)
 
 
+@pytest.fixture
+def injected_client(monkeypatch):
+    from functools import partial
+    monkeypatch.setattr(lesson_api, "create_lesson", partial(lesson_api.create_lesson, llm_client=llm))
+
+
 def extracted_media():
     return {
         "title": "Short clip",
@@ -59,7 +65,7 @@ def test_extract_route_keeps_legacy_request_compatible(monkeypatch):
     assert calls == [("https://youtu.be/short", None, None, False, "en")]
 
 
-def test_lesson_create_route_still_accepts_direct_sentences(monkeypatch):
+def test_lesson_create_route_still_accepts_direct_sentences(monkeypatch, injected_client):
     monkeypatch.setattr(llm, "chat", lambda messages: ai_response())
 
     response = client.post(
@@ -73,7 +79,7 @@ def test_lesson_create_route_still_accepts_direct_sentences(monkeypatch):
     assert response.json()["sentences"][0]["translation"] == "你好，世界。"
 
 
-def test_lesson_from_url_builds_structured_lesson(monkeypatch):
+def test_lesson_from_url_builds_structured_lesson(monkeypatch, injected_client):
     monkeypatch.setattr(
         lesson_api,
         "extract_media",
@@ -127,7 +133,7 @@ def test_lesson_from_url_rejects_invalid_time_range():
     assert response.status_code == 422
 
 
-def test_lesson_from_url_returns_fallback_lesson_on_ai_429(monkeypatch):
+def test_lesson_from_url_returns_fallback_lesson_on_ai_429(monkeypatch, injected_client):
     monkeypatch.setattr(
         lesson_api,
         "extract_media",
@@ -148,7 +154,7 @@ def test_lesson_from_url_returns_fallback_lesson_on_ai_429(monkeypatch):
     assert response.json()["ai"]["status"] == "failed"
 
 
-def test_lesson_from_url_accepts_whisper_fallback_transcript(monkeypatch):
+def test_lesson_from_url_accepts_whisper_fallback_transcript(monkeypatch, injected_client):
     extracted = extracted_media()
     extracted["source"] = "whisper"
     extracted["sentences"][0]["text"] = "Fallback transcript."

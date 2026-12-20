@@ -1,3 +1,4 @@
+import { isPreview } from '../types/analysis'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { createLessonFromUrl } from '../api/lesson'
@@ -61,6 +62,7 @@ export default function LessonGenerator() {
 
   const ensureLibraryItem = useCallback(async (session: PersonalSession) => {
     try {
+      if (isPreview(session.lesson)) return
       const progress = progressForSession(session)
       const item = await saveLibraryItem(session.lesson, progress)
       libraryItemId.current = item.id
@@ -84,7 +86,7 @@ export default function LessonGenerator() {
     libraryItemId.current = null
     lastSyncedProgress.current = null
     lastQueuedProgress.current = null
-    savePersonalSession(session)
+    if (!isPreview(session.lesson)) savePersonalSession(session)
     sessionRef.current = session
     setPersonalSession(session)
     setSessionRevision((current) => current + 1)
@@ -97,7 +99,7 @@ export default function LessonGenerator() {
     const current = sessionRef.current
     if (!current) return
     const next = { ...current, isTraining, trainingState }
-    savePersonalSession(next)
+    if (!isPreview(next.lesson)) savePersonalSession(next)
     sessionRef.current = next
     const progress = progressForSession(next)
     if (libraryItemId.current) queueLibraryProgress(libraryItemId.current, progress)

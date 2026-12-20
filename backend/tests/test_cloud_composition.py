@@ -15,6 +15,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 import app as app_module
+from analysis_fixtures import trusted_snapshot
 from services.auth.browser import configure_browser_sessions
 from services.auth.sessions import COOKIE_NAME, BrowserSessionRepository, SessionPolicy, csrf_token
 from services.cloud import composition
@@ -222,7 +223,7 @@ def _browser(repo, owner):
 
 
 def _lesson_payload():
-    return {"lesson": ai_tests._lesson().model_dump(mode="json")}
+    return {"lesson": trusted_snapshot(ai_tests._lesson(), f"cloud:{OWNER_A}")}
 
 
 def test_http_routes_use_composed_storage_and_isolate_owners(cloud_db, media_root, clean_app, monkeypatch):
@@ -300,7 +301,7 @@ def test_media_provenance_save_works_with_least_privilege_runtime_role(
     sessions = BrowserSessionRepository(dsn)
     configure_browser_sessions(clean_app, sessions, SessionPolicy(ORIGIN))
     client, headers = _browser(sessions, OWNER_A)
-    lesson = study_tests._lesson().model_dump(mode="json")
+    lesson = trusted_snapshot(study_tests._lesson(), f"cloud:{OWNER_A}")
     item_id = client.post("/api/library/items", json={"lesson": lesson}, headers=headers).json()["id"]
     body = {"items": [study_tests._media(OWNER_A, item_id).model_dump(mode="json")]}
 

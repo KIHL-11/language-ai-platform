@@ -4,6 +4,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 import app as app_module
+from analysis_fixtures import trusted_snapshot
 from services.api import chunk_api
 from services.retrieval.chunk_store import ChunkStore
 from services.retrieval.retriever import ChunkRetriever
@@ -36,7 +37,7 @@ def test_from_lesson_stores_existing_lesson_chunks(tmp_path, monkeypatch):
     store = ChunkStore(tmp_path / "chunk_bank.json")
     monkeypatch.setattr(chunk_api, "chunk_store", store)
 
-    response = client.post("/api/chunks/from-lesson", json=lesson_payload())
+    response = client.post("/api/chunks/from-lesson", json=trusted_snapshot(lesson_payload()))
 
     assert response.status_code == 200
     assert response.json() == {"added": 1, "total": 1}

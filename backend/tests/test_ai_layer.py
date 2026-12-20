@@ -82,7 +82,10 @@ class LessonRouteTests(unittest.TestCase):
             ]
         )
 
-        with patch.object(llm, "chat", return_value=analysis):
+        from functools import partial
+        from services.api import lesson_api
+        injected = partial(lesson_api.create_lesson, llm_client=llm)
+        with patch.object(lesson_api, "create_lesson", injected), patch.object(llm, "chat", return_value=analysis):
             response = TestClient(app).post(
                 "/api/lesson/create",
                 json={"title": "Demo", "sentences": ["Hello"]},

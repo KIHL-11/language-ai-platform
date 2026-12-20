@@ -46,6 +46,19 @@ describe('LessonGenerator Library integration', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it('labels mock lessons and never persists them even with legacy complete status', async () => {
+    fetchMock.mockImplementation((url: string) => String(url).includes('/lesson/from-url')
+      ? Promise.resolve(response({...personalLesson, ai: {provider: 'mock', status: 'complete'}}))
+      : successfulRoutes(url))
+    const user = userEvent.setup()
+    render(<LessonGenerator />)
+    await user.type(screen.getByLabelText('YouTube URL'), personalLesson.source_url)
+    await user.click(screen.getByRole('button', { name: 'Generate Lesson' }))
+    expect(await screen.findByText(/模拟数据/)).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/library/items'))).toBe(false)
+    expect(JSON.stringify(localStorage)).not.toContain(personalLesson.id)
+  })
+
   it('shows a generated Lesson immediately and asynchronously saves it', async () => {
     const user = userEvent.setup()
     render(<LessonGenerator />)
