@@ -64,8 +64,7 @@ describe('LessonGenerator personal session restore', () => {
 
     expect(screen.getByRole('heading', { name: personalLesson.title })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start Training' })).toBeInTheDocument()
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-    expect(fetchMock.mock.calls[0][0]).toContain('/api/library/items')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -187,8 +186,8 @@ describe('LessonGenerator personal session restore', () => {
       url: String(url),
       method: options?.method ?? 'GET',
     }))
-    expect(requests).toHaveLength(2)
-    expect(requests.some((request) => request.method === 'POST' && request.url.includes('/api/library/items'))).toBe(true)
+    expect(requests).toHaveLength(1)
+    expect(requests.some((request) => request.method === 'POST' && request.url.includes('/api/library/items'))).toBe(false)
     expect(requests.some((request) => request.method === 'GET' && request.url.includes('/active-recall'))).toBe(true)
     expect(requests.every((request) => !request.url.includes('/from-lesson'))).toBe(true)
     expect(requests.every((request) => !request.url.includes('/practice'))).toBe(true)

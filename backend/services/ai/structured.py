@@ -1,6 +1,6 @@
 """Model output is untrusted. Only the server can attach evidence offsets."""
 import re
-from typing import Annotated
+from typing import Annotated, Generic, TypeVar
 
 from pydantic import Field, StringConstraints
 
@@ -13,8 +13,8 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 class Translation(Contract):
     id: int = Field(strict=True)
-    zh_CN: Text = Field(alias="zh-CN")
-    other: Text
+    zh_CN: str | None = Field(default=None, alias="zh-CN", max_length=4000)
+    other: str | None = Field(default=None, max_length=4000)
 
 
 class Translations(Contract):
@@ -25,6 +25,7 @@ class Expression(Evidence):
     pattern: Text
     meaning: Text
     usage: Text
+    example: Text | None = None
 
 
 class Cue(Evidence):
@@ -33,9 +34,9 @@ class Cue(Evidence):
 
 class Intelligence(Contract):
     id: int = Field(strict=True)
-    chunks: list[Expression] = Field(max_length=5)
-    keywords: list[Cue] = Field(max_length=8)
-    grammar: Text
+    chunks: list[Expression] | None = Field(default=None, max_length=5)
+    keywords: list[Cue] | None = Field(default=None, max_length=8)
+    grammar: Text | None = None
 
 
 class Insights(Contract):
@@ -47,7 +48,7 @@ PROMPTS = {
     "translation": "Translate each sentence into Simplified Chinese (zh-CN) and {other} (other). Preserve negation and context.",
     "language_intelligence": (
         "Extract reusable multi-word patterns (pattern is canonical), meaningful listening cues and explain grammar. "
-        "Use concise Chinese for meaning, usage and grammar. Use empty lists when none apply. "
+        "Include an optional original example sentence for each pattern. Use concise Chinese for meaning, usage and grammar. Use empty lists when none apply. "
         "For each cue or expression provide ordered, verbatim evidence_texts from that sentence. "
         "Never provide offsets, an entire sentence as a chunk or invented quotations."
     ),
@@ -70,11 +71,51 @@ def grounded(entry, source, chunk):
         raise Failure("invalid_expression")
     if len(phrase) > 250 or re.fullmatch(r"(music|applause|musik|noise|laughter)", phrase):
         raise Failure("invalid_evidence")
+    offsets = [{"start": start, "end": end} for start, end in spans]
     return {"text" if chunk else "word": " … ".join(parts),
-            **entry.model_dump(), "spans": [{"start": start, "end": end} for start, end in spans]}
+            **entry.model_dump(exclude_none=True), "evidence_texts": parts,
+            "spans": offsets, "evidence_spans": offsets,
+            **({"canonical_form": entry.pattern} if chunk else {})}
 
 
-def validate(result, batch):
+T = TypeVar("T")
+
+
+class SingleRow(Contract, Generic[T]):
+    id: int = Field(strict=True)
+    value: T
+
+
+class SingleBatch(Contract, Generic[T]):
+    sentences: list[SingleRow[T]] = Field(min_length=1, max_length=1)
+
+
+RETRY_SCHEMAS = {
+    "chunks": SingleBatch[Annotated[list[Expression], Field(max_length=5)]],
+    "keywords": SingleBatch[Annotated[list[Cue], Field(max_length=8)]],
+    "grammar": SingleBatch[Text],
+    **{lang: SingleBatch[Text] for lang in ("zh-CN", "de", "en")},
+}
+
+
+def check_field(field, value, source):
+    if field in ("chunks", "keywords"):
+        items = [grounded(e, source, field == "chunks") for e in value]
+        name = "text" if field == "chunks" else "word"
+        if len({norm(item[name]) for item in items}) != len(items):
+            raise Failure("duplicate_evidence")
+        return items
+    if field == "grammar":
+        if "mock grammar" in value.casefold():
+            raise Failure("invalid_grammar")
+    elif (not value or not norm(value) or norm(value) == norm(source)
+          or "mock translation" in value.casefold()
+          or (field == "zh-CN" and not re.search(r"[\u3400-\u9fff]", value))):
+        raise Failure("invalid_translation")
+    return value
+
+
+def validate(result, batch, field=None, sibling=None):
     by_id = {row.id: row for row in result.sentences}
     if len(by_id) != len(result.sentences) or set(by_id) != {s["id"] for s in batch}:
         raise Failure("invalid_sentence_ids")
@@ -82,20 +123,34 @@ def validate(result, batch):
     for sentence in batch:
         source = sentence["text"]
         row = by_id[sentence["id"]]
-        if isinstance(row, Translation):
-            if (not re.search(r"[\u3400-\u9fff]", row.zh_CN) or not norm(row.other)
-                    or norm(row.other) in (norm(source), norm(row.zh_CN))
-                    or norm(row.zh_CN) == norm(source)
-                    or any("mock translation" in v.casefold() for v in (row.zh_CN, row.other))):
+        if field:
+            checked = check_field(field, row.value, source)
+            if sibling and norm(checked) == norm(sibling):
                 raise Failure("invalid_translation")
-            output.append({"zh-CN": row.zh_CN, "other": row.other})
+            output.append({field: checked})
+        elif isinstance(row, Translation):
+            # Preserve a valid sibling if a provider omits or copies one target.
+            valid = {}
+            for name, value in (("zh-CN", row.zh_CN), ("other", row.other)):
+                try:
+                    valid[name] = check_field(name, value, source)
+                except Failure:
+                    continue
+            if "zh-CN" in valid and norm(valid["zh-CN"]) == norm(valid.get("other", "")):
+                valid.pop("other", None)
+            if not valid:
+                raise Failure("invalid_translation")
+            output.append(valid)
         else:
-            if "mock grammar" in row.grammar.casefold():
-                raise Failure("invalid_grammar")
-            chunks = [grounded(e, source, True) for e in row.chunks]
-            keywords = [grounded(e, source, False) for e in row.keywords]
-            for items, name in ((chunks, "text"), (keywords, "word")):
-                if len({norm(item[name]) for item in items}) != len(items):
-                    raise Failure("duplicate_evidence")
-            output.append({"chunks": chunks, "keywords": keywords, "grammar": row.grammar})
+            valid = {}
+            for name in ("chunks", "keywords", "grammar"):
+                value = getattr(row, name)
+                if value is not None:
+                    try:
+                        valid[name] = check_field(name, value, source)
+                    except Failure:
+                        continue
+            if not valid:
+                raise Failure("invalid_intelligence")
+            output.append(valid)
     return output

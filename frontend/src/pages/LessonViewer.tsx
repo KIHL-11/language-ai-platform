@@ -1,4 +1,6 @@
-import { summary } from '../types/analysis'
+import { TranslationToggles } from '../components/AnalysisPanel'
+import { useAnalysis } from '../components/useAnalysis'
+import { isPreview, summary } from '../types/analysis'
 import { useCallback, useState } from 'react'
 
 import SentenceCard from '../components/SentenceCard'
@@ -12,6 +14,9 @@ import TrainingSession from './TrainingSession'
 
 interface LessonViewerProps {
   lesson: Lesson
+  libraryItemId?: string
+  saveAction?: React.ReactNode
+  onLessonChange?: (lesson: Lesson) => void
   initialIsTraining?: boolean
   initialTrainingState?: TrainingSessionState
   onSessionChange?: (
@@ -21,11 +26,15 @@ interface LessonViewerProps {
 }
 
 export default function LessonViewer({
-  lesson,
+  lesson: initialLesson, libraryItemId, onLessonChange, saveAction,
   initialIsTraining = false,
   initialTrainingState,
   onSessionChange,
 }: LessonViewerProps) {
+  const work = useAnalysis(initialLesson, libraryItemId, onLessonChange)
+  const lesson = work.lesson
+  const other = lesson.source_language === 'de' ? 'en' : 'de'
+  const [visible, setVisible] = useState({ chinese: true, parallel: false })
   const devStageOverride = getDevStageOverride(
     window.location.search,
     import.meta.env.DEV,
@@ -107,6 +116,7 @@ export default function LessonViewer({
         </dl>
       </header>
 
+      {saveAction && <div className="mt-5">{saveAction}</div>}
       {audioUrl && (
         <section className="mt-8 border-y border-[#c9d5d0] bg-white px-5 py-5 sm:px-6" aria-labelledby="lesson-audio-title">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
@@ -151,9 +161,11 @@ export default function LessonViewer({
           </span>
         </div>
 
-        <div className="space-y-5">
+        <TranslationToggles other={other} visible={visible} toggle={key => setVisible(v => ({ ...v, [key]: !v[key] }))} />
+        {work.error && <p role="alert" className="mt-3 text-red-800">{work.error}</p>}
+        <div className="mt-4 space-y-5">
           {lesson.sentences.map((sentence) => (
-            <SentenceCard key={sentence.id} sentence={sentence} analysis={lesson.analysis?.[sentence.id]} />
+            <SentenceCard other={other} visible={visible} retry={isPreview(lesson) ? undefined : work} key={sentence.id} sentence={sentence} analysis={lesson.analysis?.[sentence.id]} />
           ))}
         </div>
       </section>

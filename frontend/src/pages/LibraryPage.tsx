@@ -1,3 +1,4 @@
+import { summary } from '../types/analysis'
 import { useEffect, useMemo, useState } from 'react'
 
 import {
@@ -79,7 +80,7 @@ export default function LibraryPage({ onOpen, onListen, onShadowing }: LibraryPa
     }
     try {
       const updated = await updateLibraryProgress(selected.id, progress)
-      onOpen(updated, true)
+      onOpen({ ...updated, lesson: selected.lesson }, true)
     } catch {
       setError('Training progress could not be reset. Please try again.')
     }
@@ -108,6 +109,7 @@ export default function LibraryPage({ onOpen, onListen, onShadowing }: LibraryPa
           Back to My Library
         </button>
         <h1 className="mt-5 text-3xl font-semibold">{selected.lesson.title}</h1>
+        <p className="mt-2 text-sm">{summary(selected.lesson)}</p>
         <p className="mt-2 text-sm text-[#66726e]">
           {selected.lesson.source_language === 'en' ? 'English' : 'German'} · {selected.lesson.level} · {selected.lesson.sentences.length} sentences
         </p>

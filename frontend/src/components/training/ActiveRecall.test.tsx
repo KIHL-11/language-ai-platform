@@ -61,7 +61,6 @@ function clientWith(
   recordChunkPractice = vi.fn().mockResolvedValue(chunks[0]),
 ): ChunkMemoryClient {
   return {
-    importLessonChunks: vi.fn(),
     fetchActiveRecallChunks: vi.fn().mockResolvedValue(chunks),
     recordChunkPractice,
   }

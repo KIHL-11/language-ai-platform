@@ -1,12 +1,14 @@
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from services.ai.connections import session_for
 from services.ai.contracts import Dimensions
+from services.ai.workbench import FieldName, retry
 from services.api.ai_settings import router as settings_router
 from services.auth.identity import IdentityDependency, PersonalStorageDependency
+from services.library.access import get_library_access
 from services.media.extractor import extract_media
 from services.runtime.optional import OptionalDependencyMissing
 from services.schemas.lesson import Lesson, LessonLevel, SourceLanguage
@@ -95,3 +97,30 @@ def generate_lesson_from_url(
         audio_url=extracted.get("audio_url"),
         source=extracted["source"],
     )
+
+
+class RetryDimension(BaseModel):
+    lesson_id: str = Field(min_length=1, max_length=128)
+    lesson: Lesson | None = None
+    library_item_id: str | None = Field(default=None, min_length=1, max_length=128)
+    sentence_id: StrictInt = Field(gt=0)
+    dimension: FieldName
+    request_id: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/v2/ai/retry", response_model=AnalyzedLesson)
+def retry_dimension(data: RetryDimension, identity: IdentityDependency, request: Request):
+    from services.api.library_api import read_source
+
+    if (data.lesson is None) == (data.library_item_id is None):
+        raise HTTPException(422, "Supply one source")
+    lesson = data.lesson
+    if data.library_item_id:
+        repository, item = read_source(data.library_item_id, get_library_access(request, identity))
+        lesson = item.lesson
+    if lesson.id != data.lesson_id:
+        raise HTTPException(409, "Lesson changed")
+    result = retry(session_for(identity), lesson, data.sentence_id, data.dimension, data.request_id)
+    if data.library_item_id:
+        result = result.model_copy(update={"audio_url": repository.item_for_response(item).lesson.audio_url})
+    return result

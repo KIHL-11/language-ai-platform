@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from services.ai.runtime import require_source
+from services.ai.workbench import ViewedItem, view
 from services.auth.identity import PersonalStorageDependency
 from services.library.access import LibraryAccessDependency
 from services.library.owner_repository import OwnerScopedLibraryRepository
@@ -76,7 +77,7 @@ def _cloud_repository(access) -> tuple[OwnerScopedLibraryRepository, str]:
     return repository, owner_user_id
 
 
-@router.post("/library/items", response_model=LibraryItem)
+@router.post("/library/items", response_model=ViewedItem)
 def save_library_item(
     request: LibrarySaveRequest, access: LibraryAccessDependency
 ):
@@ -88,11 +89,10 @@ def save_library_item(
                 owner_user_id, request.lesson, request.progress
             )
         )
-        return repository.item_for_response(item)
-    item = _store_error(
-        lambda: library_store.save_item(request.lesson, request.progress)
-    )
-    return library_store.item_for_response(item)
+    else:
+        repository = library_store
+        item = _store_error(lambda: library_store.save_item(request.lesson, request.progress))
+    return _view_item(repository, item, access)
 
 
 @router.get("/library/items", response_model=LibraryListResponse)
@@ -107,16 +107,24 @@ def list_library_items(access: LibraryAccessDependency):
     return LibraryListResponse(items=_store_error(library_store.list_summaries))
 
 
-@router.get("/library/items/{item_id}", response_model=LibraryItem)
-def get_library_item(item_id: str, access: LibraryAccessDependency):
+def read_source(item_id, access):
     if access.is_cloud:
-        repository, owner_user_id = _cloud_repository(access)
-        item = _store_error(
-            lambda: repository.get_for_owner(owner_user_id, item_id)
-        )
-        return repository.item_for_response(item)
-    item = _store_error(lambda: library_store.get_item(item_id))
-    return library_store.item_for_response(item)
+        repository, owner = _cloud_repository(access)
+        return repository, _store_error(lambda: repository.get_for_owner(owner, item_id))
+    return library_store, _store_error(lambda: library_store.get_item(item_id))
+
+
+@router.get("/library/items/{item_id}", response_model=ViewedItem)
+def get_library_item(item_id: str, access: LibraryAccessDependency):
+    repository, item = read_source(item_id, access)
+    return _view_item(repository, item, access)
+
+
+def _view_item(repository, item, access):
+    # Verify the original snapshot before substituting the Library audio URL.
+    lesson = view(item.lesson, f"cloud:{access.owner_user_id}" if access.is_cloud else "personal")
+    response = repository.item_for_response(item.model_copy(update={"lesson": lesson}))
+    return ViewedItem(**response.model_dump(exclude={"lesson"}), lesson=response.lesson)
 
 
 @router.patch("/library/items/{item_id}/progress", response_model=LibraryItem)

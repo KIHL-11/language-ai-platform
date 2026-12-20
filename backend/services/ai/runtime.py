@@ -39,6 +39,10 @@ class Runtime:
                     owner TEXT NOT NULL, lesson_id TEXT NOT NULL, digest TEXT NOT NULL,
                     result TEXT NOT NULL, PRIMARY KEY(owner, lesson_id)
                 );
+                CREATE TABLE IF NOT EXISTS retry_sources (
+                    owner TEXT NOT NULL, lesson_id TEXT NOT NULL, digest TEXT NOT NULL,
+                    PRIMARY KEY(owner, lesson_id)
+                );
                 CREATE TABLE IF NOT EXISTS cache (
                     owner TEXT NOT NULL, key TEXT NOT NULL, result TEXT NOT NULL,
                     PRIMARY KEY(owner, key)
@@ -55,6 +59,33 @@ class Runtime:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT OR REPLACE INTO states VALUES (?,?,?,?)",
                        (self.owner, lesson.id, fingerprint(lesson), payload))
+
+    def snapshot(self, lesson: Lesson):
+        """Read only the exact current snapshot or its immutable Library source."""
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("""
+                SELECT s.digest, s.result FROM states s
+                LEFT JOIN retry_sources r ON r.owner=s.owner AND r.lesson_id=s.lesson_id
+                WHERE s.owner=? AND s.lesson_id=? AND ? IN (s.digest, r.digest)
+            """, (self.owner, lesson.id, fingerprint(lesson))).fetchone()
+        if not row:
+            return None
+        dims = {int(k): Dimensions.model_validate(v) for k, v in json.loads(row[1]).items()}
+        if set(dims) != {s.id for s in lesson.sentences}:
+            return None
+        return row[0], row[1], dims
+
+    def replace_analysis(self, lesson, previous, analysis):
+        digest, raw, _ = previous
+        payload = json.dumps({k: v.model_dump(mode="json") for k, v in analysis.items()})
+        with closing(sqlite3.connect(self.path)) as db, db:
+            updated = db.execute("""
+                UPDATE states SET digest=?, result=?
+                WHERE owner=? AND lesson_id=? AND digest=? AND result=?
+            """, (fingerprint(lesson), payload, self.owner, lesson.id, digest, raw))
+            if updated.rowcount != 1:
+                raise HTTPException(409, "Analysis changed. Reload before retrying.")
+            db.execute("INSERT OR IGNORE INTO retry_sources VALUES (?,?,?)", (self.owner, lesson.id, digest))
 
     def matches(self, lesson: Lesson, claims: dict[int, Dimensions]) -> bool:
         with closing(sqlite3.connect(self.path)) as db:

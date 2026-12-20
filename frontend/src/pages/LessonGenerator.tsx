@@ -1,11 +1,12 @@
-import { isPreview } from '../types/analysis'
+import { canSaveLesson, isPreview } from '../types/analysis'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { createLessonFromUrl } from '../api/lesson'
-import { saveLibraryItem, updateLibraryProgress } from '../api/library'
+import { LibraryConflictError, saveLibraryItem, updateLibraryProgress } from '../api/library'
 import LessonViewer from './LessonViewer'
 import MediaDiscovery from '../components/MediaDiscovery'
 import type {
+  Lesson,
   LessonLevel,
   SourceLanguage,
 } from '../types/lesson'
@@ -30,8 +31,14 @@ export default function LessonGenerator() {
   const [isLoading, setIsLoading] = useState(false)
   const [mode, setMode] = useState<'url' | 'discovery'>('url')
   const [libraryWarning, setLibraryWarning] = useState<string | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const generating = useRef(false)
-  const libraryItemId = useRef<string | null>(null)
+  const [conflict, setConflict] = useState(false)
+  const [saving, setSaving] = useState(false)
   const lastSyncedProgress = useRef<string | null>(null)
   const lastQueuedProgress = useRef<string | null>(null)
   const progressSyncTail = useRef<Promise<void>>(Promise.resolve())
@@ -60,30 +67,43 @@ export default function LessonGenerator() {
     })
   }, [])
 
-  const ensureLibraryItem = useCallback(async (session: PersonalSession) => {
+  async function confirmSave() {
+    const session = sessionRef.current
+    if (!session || saving || session.libraryItemId || !canSaveLesson(session.lesson)) return
+    setSaving(true)
     try {
-      if (isPreview(session.lesson)) return
       const progress = progressForSession(session)
       const item = await saveLibraryItem(session.lesson, progress)
-      libraryItemId.current = item.id
+      const current = sessionRef.current
+      if (!mounted.current || current?.lesson !== session.lesson) return
+      const next = { ...current, libraryItemId: item.id }
+      sessionRef.current = next
+      setPersonalSession(next)
+      savePersonalSession(next)
       lastSyncedProgress.current = `${item.id}:${JSON.stringify(progress)}`
       setLibraryWarning(null)
-      const current = sessionRef.current
-      if (current?.lesson.id === session.lesson.id) {
-        queueLibraryProgress(item.id, progressForSession(current))
-      }
-    } catch {
-      setLibraryWarning('Lesson ready, but it could not be saved to My Library.')
-    }
-  }, [progressForSession, queueLibraryProgress])
+      queueLibraryProgress(item.id, progressForSession(next))
+    } catch (reason) {
+      if (sessionRef.current?.lesson !== session.lesson) return
+      setConflict(reason instanceof LibraryConflictError)
+      setLibraryWarning(reason instanceof LibraryConflictError ? reason.message :
+        'Lesson ready, but it could not be saved to My Library.')
+    } finally { setSaving(false) }
+  }
 
-  useEffect(() => {
-    const restored = sessionRef.current
-    if (restored) void ensureLibraryItem(restored)
-  }, [ensureLibraryItem])
+  function updateLesson(lesson: Lesson) {
+    const current = sessionRef.current
+    if (!current || current.lesson.id !== lesson.id || isPreview(lesson)) return
+    const next = { ...current, lesson }
+    savePersonalSession(next)
+    sessionRef.current = next
+    setPersonalSession(next)
+    setLibraryWarning(null)
+  }
 
   function replaceSession(session: PersonalSession) {
-    libraryItemId.current = null
+    setConflict(false)
+    setLibraryWarning(null)
     lastSyncedProgress.current = null
     lastQueuedProgress.current = null
     if (!isPreview(session.lesson)) savePersonalSession(session)
@@ -102,7 +122,10 @@ export default function LessonGenerator() {
     if (!isPreview(next.lesson)) savePersonalSession(next)
     sessionRef.current = next
     const progress = progressForSession(next)
-    if (libraryItemId.current) queueLibraryProgress(libraryItemId.current, progress)
+    if (next.libraryItemId && !isPreview(next.lesson) &&
+      JSON.stringify(progressForSession(current)) !== JSON.stringify(progress)) {
+      queueLibraryProgress(next.libraryItemId, progress)
+    }
   }, [progressForSession, queueLibraryProgress])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -125,9 +148,9 @@ export default function LessonGenerator() {
         level,
         vocals: false,
       })
+      if (!mounted.current) return
       const session = createPersonalSession(result)
       replaceSession(session)
-      void ensureLibraryItem(session)
     } catch {
       setError('Lesson generation failed. Please try again.')
     } finally {
@@ -238,11 +261,7 @@ export default function LessonGenerator() {
           )}
           {libraryWarning && (
             <div className="border-l-4 border-[#b7791f] bg-white px-4 py-3 text-sm">
-              <span>{libraryWarning}</span>{' '}
-              <button type="button" className="font-semibold text-[#176b5b]" onClick={() => {
-                const current = sessionRef.current
-                if (current) void ensureLibraryItem(current)
-              }}>Retry save</button>
+              {libraryWarning}
             </div>
           )}
         </div>
@@ -251,6 +270,16 @@ export default function LessonGenerator() {
           <LessonViewer
             key={`${personalSession.lesson.id}:${sessionRevision}`}
             lesson={personalSession.lesson}
+            libraryItemId={personalSession.libraryItemId}
+            onLessonChange={updateLesson}
+            saveAction={personalSession.libraryItemId ? (
+              <p className="text-sm text-[#176b5b]">已存入 My Library。在 Listening 中核对条目后可手动加入 Study Bank。</p>
+            ) : !conflict && canSaveLesson(personalSession.lesson) && (
+              <button type="button" disabled={saving} onClick={confirmSave}
+                className="min-h-11 border border-[#176b5b] bg-white px-4 font-semibold text-[#176b5b] disabled:opacity-50">
+                {saving ? 'Saving…' : libraryWarning ? 'Retry save' : 'Save to My Library'}
+              </button>
+            )}
             initialIsTraining={personalSession.isTraining}
             initialTrainingState={personalSession.trainingState}
             onSessionChange={handleSessionChange}

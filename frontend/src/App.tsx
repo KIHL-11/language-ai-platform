@@ -26,6 +26,7 @@ function App() {
   function openLibraryItem(item: LibraryItem, startTraining: boolean) {
     const session = {
       ...createPersonalSession(item.lesson),
+      libraryItemId: item.id,
       isTraining: startTraining,
       lessonMemoryImported: item.progress.lesson_memory_imported,
       trainingState: {

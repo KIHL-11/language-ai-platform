@@ -54,16 +54,20 @@ describe('LessonGenerator Library integration', () => {
     render(<LessonGenerator />)
     await user.type(screen.getByLabelText('YouTube URL'), personalLesson.source_url)
     await user.click(screen.getByRole('button', { name: 'Generate Lesson' }))
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/library/items'))).toBe(false)
+    expect(screen.queryByRole('button', {name: 'Save to My Library'})).toBeNull()
     expect(await screen.findByText(/模拟数据/)).toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/library/items'))).toBe(false)
     expect(JSON.stringify(localStorage)).not.toContain(personalLesson.id)
   })
 
-  it('shows a generated Lesson immediately and asynchronously saves it', async () => {
+  it('shows a generated Lesson immediately and saves it only with explicit confirmation', async () => {
     const user = userEvent.setup()
     render(<LessonGenerator />)
     await user.type(screen.getByLabelText('YouTube URL'), personalLesson.source_url)
     await user.click(screen.getByRole('button', { name: 'Generate Lesson' }))
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/library/items'))).toBe(false)
+    await user.click(await screen.findByRole('button', { name: 'Save to My Library' }))
 
     expect(await screen.findByRole('heading', { name: personalLesson.title })).toBeInTheDocument()
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
@@ -84,10 +88,23 @@ describe('LessonGenerator Library integration', () => {
     render(<LessonGenerator />)
     await user.type(screen.getByLabelText('YouTube URL'), personalLesson.source_url)
     await user.click(screen.getByRole('button', { name: 'Generate Lesson' }))
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/library/items'))).toBe(false)
+    await user.click(await screen.findByRole('button', { name: 'Save to My Library' }))
 
     expect(await screen.findByRole('heading', { name: personalLesson.title })).toBeInTheDocument()
     expect(await screen.findByText(/could not be saved to My Library/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start Training' })).toBeEnabled()
+  })
+
+  it('keeps the existing record on a same-source conflict without prompting another overwrite', async () => {
+    savePersonalSession(createPersonalSession(personalLesson))
+    fetchMock.mockResolvedValueOnce(response({}, 409))
+    render(<LessonGenerator />)
+    await userEvent.click(screen.getByRole('button', { name: 'Save to My Library' }))
+    expect(await screen.findByText(/已保留原记录/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry save' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start Training' })).toBeEnabled()
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('retries a failed Library save without regenerating the Lesson', async () => {
@@ -104,6 +121,8 @@ describe('LessonGenerator Library integration', () => {
     render(<LessonGenerator />)
     await user.type(screen.getByLabelText('YouTube URL'), personalLesson.source_url)
     await user.click(screen.getByRole('button', { name: 'Generate Lesson' }))
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/library/items'))).toBe(false)
+    await user.click(await screen.findByRole('button', { name: 'Save to My Library' }))
     await user.click(await screen.findByRole('button', { name: 'Retry save' }))
 
     await waitFor(() => expect(screen.queryByText(/could not be saved/)).not.toBeInTheDocument())
@@ -111,24 +130,24 @@ describe('LessonGenerator Library integration', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/lesson/from-url'))).toHaveLength(1)
   })
 
-  it('idempotently ensures a restored Personal Session in the Library', async () => {
+  it('does not submit a restored Personal Session to the Library', async () => {
     savePersonalSession(createPersonalSession(personalLesson))
     render(<LessonGenerator />)
 
     expect(await screen.findByRole('heading', { name: personalLesson.title })).toBeInTheDocument()
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) =>
       String(url).endsWith('/api/library/items'),
-    )).toHaveLength(1))
+    )).toHaveLength(0))
   })
 
   it('syncs canonical training boundaries without changing practice writes', async () => {
-    savePersonalSession(createPersonalSession(personalLesson))
+    savePersonalSession({ ...createPersonalSession(personalLesson), libraryItemId: libraryItem.id })
     const user = userEvent.setup()
     render(<LessonGenerator />)
     await screen.findByRole('heading', { name: personalLesson.title })
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
       String(url).endsWith('/api/library/items'),
-    )).toBe(true))
+    )).toBe(false))
     await user.click(screen.getByRole('button', { name: 'Start Training' }))
 
     await waitFor(() => expect(fetchMock.mock.calls.some(([url, options]) =>
@@ -157,6 +176,8 @@ describe('LessonGenerator Library integration', () => {
     render(<LessonGenerator />)
     await user.type(screen.getByLabelText('YouTube URL'), personalLesson.source_url)
     await user.click(screen.getByRole('button', { name: 'Generate Lesson' }))
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/library/items'))).toBe(false)
+    await user.click(await screen.findByRole('button', { name: 'Save to My Library' }))
     await user.click(await screen.findByRole('button', { name: 'Start Training' }))
 
     finishSave?.(response(libraryItem))
@@ -176,6 +197,7 @@ describe('LessonGenerator Library integration', () => {
     }
     savePersonalSession({
       ...createPersonalSession(personalLesson),
+      libraryItemId: libraryItem.id,
       isTraining: true,
       lessonMemoryImported: true,
       trainingState: canonical,
@@ -186,7 +208,7 @@ describe('LessonGenerator Library integration', () => {
     expect(await screen.findByRole('heading', { name: 'Shadowing' })).toBeInTheDocument()
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
       String(url).endsWith('/api/library/items'),
-    )).toBe(true))
+    )).toBe(false))
     await user.click(screen.getByRole('button', { name: 'Blind Listening' }))
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/progress'))).toBe(false)
@@ -195,6 +217,7 @@ describe('LessonGenerator Library integration', () => {
   it('does not create false progress merely by restoring a training session', async () => {
     savePersonalSession({
       ...createPersonalSession(personalLesson),
+      libraryItemId: libraryItem.id,
       isTraining: true,
       lessonMemoryImported: true,
       trainingState: {
@@ -208,7 +231,7 @@ describe('LessonGenerator Library integration', () => {
     expect(await screen.findByRole('heading', { name: 'Mini Dictation' })).toBeInTheDocument()
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
       String(url).endsWith('/api/library/items'),
-    )).toBe(true))
+    )).toBe(false))
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/progress'))).toBe(false)
   })
