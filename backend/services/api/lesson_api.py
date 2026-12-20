@@ -3,8 +3,10 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StrictInt, model_validator
 
-from services.ai.contracts import Capabilities, Dimensions
-from services.auth.identity import DeploymentMode, IdentityDependency, PersonalStorageDependency
+from services.ai.connections import session_for
+from services.ai.contracts import Dimensions
+from services.api.ai_settings import router as settings_router
+from services.auth.identity import IdentityDependency, PersonalStorageDependency
 from services.media.extractor import extract_media
 from services.runtime.optional import OptionalDependencyMissing
 from services.schemas.lesson import Lesson, LessonLevel, SourceLanguage
@@ -13,17 +15,11 @@ from services.training.lesson import create_lesson
 
 
 router = APIRouter()
+router.include_router(settings_router)
 
 
 class AnalyzedLesson(Lesson):
     analysis: dict[int, Dimensions]
-
-
-@router.get("/v2/ai/capabilities")
-def ai_capabilities(identity: IdentityDependency) -> Capabilities:
-    if identity.mode == DeploymentMode.CLOUD:
-        return Capabilities(mode="user_connected", connection_options=("openrouter_pkce", "byok"))
-    return Capabilities(mode="personal", connection_options=("ollama", "local_free_key"))
 
 
 class Segment(BaseModel):
@@ -57,8 +53,8 @@ class Transcript(BaseModel):
 
 @router.post("/lesson/create", response_model=AnalyzedLesson)
 def generate_lesson(data: Transcript, identity: IdentityDependency):
-    scope = "personal" if identity.mode == DeploymentMode.PERSONAL else f"cloud:{identity.authenticated_user_id}"
-    return create_lesson(**data.model_dump(exclude_none=True), owner_scope=scope)
+    session = session_for(identity)
+    return create_lesson(**data.model_dump(exclude_none=True), owner_scope=session.scope, ai_session=session)
 
 
 @router.post("/lesson/from-url", response_model=AnalyzedLesson)
@@ -91,6 +87,7 @@ def generate_lesson_from_url(
         extracted.get("title") or "Untitled Lesson",
         extracted["sentences"],
         owner_scope="personal",
+        ai_session=session_for(_storage),
         source_url=str(request.url),
         source_language=request.source_language,
         target_language=request.target_language,

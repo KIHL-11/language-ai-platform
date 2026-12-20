@@ -1,5 +1,7 @@
 import uuid
 
+from services.ai.connections import current
+from services.ai.gateway import analyze
 from services.ai.lesson_analyzer import analyze_with_status
 from services.ai.mock_provider import MockAIProvider
 from services.ai.runtime import Runtime
@@ -47,18 +49,28 @@ def create_lesson(
     source="subtitles",
     llm_client=None,
     owner_scope=None,
+    ai_session=None,
 ):
     normalized = _normalize_sentences(sentences)
     if len({s["id"] for s in normalized}) != len(normalized):
         raise ValueError("Duplicate sentence ID")
-    analyzed, analysis = analyze_with_status(
-        normalized,
-        target_language=target_language,
-        source_language=source_language,
-        llm_client=llm_client,
-    )
+    grant = current(ai_session) if ai_session and llm_client is None else None
+    if grant:
+        if ai_session.scope != owner_scope:
+            raise ValueError("Owner mismatch")
+        analyzed, analysis, provider = analyze(ai_session, grant, normalized, source_language, target_language)
+    else:
+        analyzed, analysis = analyze_with_status(
+            normalized, target_language=target_language,
+            source_language=source_language, llm_client=llm_client,
+        )
+        provider = getattr(llm_client, "provider", None) or ("mock" if MockAIProvider.enabled() else "none")
 
-    provider = getattr(llm_client, "provider", None) or ("mock" if MockAIProvider.enabled() else "none")
+    status = _lesson_ai_status(analyzed)
+    if grant and status == "failed" and any(
+        item.status == "real_success" for dims in analysis.values() for item in dims.values()
+    ):
+        status = "partial"
 
     lesson = Lesson.model_validate(
         {
@@ -73,7 +85,7 @@ def create_lesson(
             "sentences": analyzed,
             "ai": {
                 "provider": provider,
-                "status": _lesson_ai_status(analyzed),
+                "status": status,
             },
         }
     )

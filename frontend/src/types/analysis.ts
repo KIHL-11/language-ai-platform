@@ -35,12 +35,14 @@ export interface Dimensions {
 }
 
 export type AISettings = {
-  enabled: false
-  external_requests: false
+  enabled: boolean
+  external_requests: boolean
+  external_allowed: boolean
+  providers: string[]
   credential_scope: 'owner_scope'
   quota_scope: 'owner_scope'
-  disabled_reason: 'provider_not_enabled'
-  batch_size: 6
+  disabled_reason: string | null
+  batch_size: number
   tasks: ['translation', 'language_intelligence']
 } & (
   | {mode: 'personal', connection_options: ['ollama', 'local_free_key']}

@@ -8,7 +8,13 @@ def isolate_development_ai_mode(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def isolate_ai_runtime(tmp_path, monkeypatch):
+    from services.ai import connections, gateway
     monkeypatch.setenv("AI_RUNTIME_BASE", str(tmp_path))
+    for name in ("AI_VERIFIED_FREE_KEY_SHA256", "AI_ALLOW_EXTERNAL", "AI_GEMINI_FREE_KEY", "AI_GROQ_FREE_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(connections, "_grants", {})
+    monkeypatch.setattr(connections, "_pending", {})
+    monkeypatch.setattr(gateway, "_gates", {})
 
 
 @pytest.fixture

@@ -71,6 +71,7 @@ class Runtime:
         if not row or not lesson.sentences or lesson.ai.provider == "mock":
             return False
         results = json.loads(row[0])
+        providers = set()
         for sentence in lesson.sentences:
             if str(sentence.id) not in results:
                 return False
@@ -78,9 +79,10 @@ class Runtime:
             other = "de" if lesson.source_language == "en" else "en"
             if other not in dims.translations:
                 return False
-            if any(v.status != "real_success" or v.meta.provider != lesson.ai.provider for v in dims.values()):
+            if any(v.status != "real_success" for v in dims.values()):
                 return False
-        return True
+            providers.update(v.meta.provider for v in dims.values())
+        return "+".join(sorted(providers)) == lesson.ai.provider
 
     def put(self, key: str, result: Envelope):
         if result.status != "real_success":
@@ -93,7 +95,10 @@ class Runtime:
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute("SELECT result FROM cache WHERE owner=? AND key=?", (self.owner, key)).fetchone()
         if row:
-            result = Envelope.model_validate_json(row[0])
+            try:
+                result = Envelope.model_validate_json(row[0])
+            except ValueError:
+                return None
             if result.status != "real_success":
                 return None
             return result.model_copy(update={"meta": result.meta.model_copy(update={"cached": True})})

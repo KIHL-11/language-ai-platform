@@ -1,3 +1,4 @@
+import AIConnections from '../components/AIConnections'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { API_BASE_URL } from '../api/apiBase'
@@ -73,7 +74,7 @@ function CloudWorkspace({ userId, email, weChat, view, setView }: { userId: stri
     catch { /* The auth gate displays an unconfirmed logout state. */ }
     finally { broadcastAuth(confirmed ? 'logout-confirmed' : 'logout-unconfirmed') }
   }
-  return <div><header className="p-5"><h1>Language AI — Cloud</h1>{email && <p>Signed in as {email}</p>}<nav aria-label="Cloud learning"><button onClick={() => setView('library')}>My Library</button><button onClick={() => setView('study')}>Words & Chunks</button><button onClick={() => setView('review')}>Daily Review</button><button onClick={() => setView('topics')}>Topic Speaking</button><button onClick={() => setView('account')}>Sign-in methods</button><button onClick={() => void logout()}>Sign out</button><button onClick={() => void logout(true)}>Sign out everywhere</button></nav></header>{view === 'library' ? <CloudLibrary /> : view === 'study' ? <StudyBankPage /> : view === 'review' ? <DailyReviewPage /> : view === 'account' ? <AccountSecurity userId={userId} notice={weChat?.message} /> : <TopicSpeakingCurriculum learnerId={userId} onBack={() => setView('study')} />}</div>
+  return <div><header className="p-5"><h1>Language AI — Cloud</h1>{email && <p>Signed in as {email}</p>}<nav aria-label="Cloud learning"><button onClick={() => setView('library')}>My Library</button><button onClick={() => setView('study')}>Words & Chunks</button><button onClick={() => setView('review')}>Daily Review</button><button onClick={() => setView('topics')}>Topic Speaking</button><button onClick={() => setView('account')}>Sign-in methods</button><button onClick={() => void logout()}>Sign out</button><button onClick={() => void logout(true)}>Sign out everywhere</button></nav><AIConnections cloud /></header>{view === 'library' ? <CloudLibrary /> : view === 'study' ? <StudyBankPage /> : view === 'review' ? <DailyReviewPage /> : view === 'account' ? <AccountSecurity userId={userId} notice={weChat?.message} /> : <TopicSpeakingCurriculum learnerId={userId} onBack={() => setView('study')} />}</div>
 }
 
 function CloudLibrary() {

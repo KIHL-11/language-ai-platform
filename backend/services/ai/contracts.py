@@ -18,11 +18,13 @@ class Capabilities(Contract):
     mode: Mode
     connection_options: tuple[str, ...]
     credential_scope: Literal["owner_scope"] = "owner_scope"
-    enabled: Literal[False] = False
-    external_requests: Literal[False] = False
-    disabled_reason: Literal["provider_not_enabled"] = "provider_not_enabled"
+    enabled: bool = False
+    external_requests: bool = False
+    disabled_reason: str | None = "provider_not_enabled"
     quota_scope: Literal["owner_scope"] = "owner_scope"
-    batch_size: Literal[6] = 6
+    batch_size: int = Field(default=6, ge=5, le=8)
+    providers: tuple[str, ...] = ()
+    external_allowed: bool = False
     tasks: tuple[Task, Task] = ("translation", "language_intelligence")
 
 
@@ -33,8 +35,8 @@ class BaseAIProvider(Protocol):
     model: str
 
     def is_configured(self) -> bool: ...
-    async def health_check(self) -> bool: ...
-    async def generate_structured(
+    def health_check(self) -> bool: ...
+    def generate_structured(
         self, task_type: Task, system_prompt: str, user_prompt: str,
         response_model: type[T], max_retries: int = 0,
     ) -> T: ...

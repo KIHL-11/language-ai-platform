@@ -1,3 +1,4 @@
+import AIConnections from './components/AIConnections'
 import { useState } from 'react'
 
 import LessonGenerator from './pages/LessonGenerator'
@@ -82,6 +83,7 @@ function App() {
             <button type="button" aria-current={view === 'study-bank' ? 'page' : undefined} onClick={() => setView('study-bank')} className="h-10 px-4 aria-[current=page]:bg-[#176b5b] aria-[current=page]:text-white">Words & Chunks</button>
           </nav>
         </div>
+        <AIConnections />
       </header>
       {navigationError && <p role="alert" className="mx-auto mt-4 max-w-5xl px-5 text-[#8f1d14]">{navigationError}</p>}
       {view === 'today' ? (
