@@ -64,7 +64,8 @@ def _verified_lesson() -> Lesson:
     return Lesson.model_validate(trusted_snapshot(_lesson(), f"cloud:{OWNER_A}"))
 
 
-def _lesson() -> Lesson:
+def _transcript_lesson() -> Lesson:
+    """Source for a learner's manual selection, with no generated content."""
     return Lesson.model_validate({
         "id": "owned-lesson",
         "title": "Owned lesson",
@@ -76,14 +77,22 @@ def _lesson() -> Lesson:
         "sentences": [{
             "id": 1,
             "text": "We can figure it out.",
-            "translation": "我们能解决。",
             "start": 1.5,
             "end": 4.0,
-            "chunks": [{"text": "figure it out", "meaning": "解决"}],
-            "ai_status": "ok",
         }],
-        "ai": {"provider": "mock", "status": "complete"},
+        "ai": {"provider": "none", "status": "failed"},
     })
+
+
+def _lesson() -> Lesson:
+    payload = _transcript_lesson().model_dump()
+    payload["sentences"][0].update(
+        translation="我们能解决。",
+        chunks=[{"text": "figure it out", "meaning": "解决"}],
+        ai_status="ok",
+    )
+    payload["ai"] = {"provider": "mock", "status": "complete"}
+    return Lesson.model_validate(payload)
 
 
 def _manual(owner: str, *, text: str = "figure it out") -> StudyItemInput:
@@ -350,6 +359,34 @@ def test_batch_failure_rolls_back_every_insert(cloud_repositories):
             OWNER_A, [_manual(OWNER_A), _manual(OWNER_A, text="take into account")]
         )
     assert repository.list_items(OWNER_A, active=None) == []
+
+
+def test_cloud_manual_transcript_selection_is_idempotent(cloud_repositories):
+    _, study, library = cloud_repositories
+    item = library.create_for_owner(OWNER_A, _transcript_lesson())
+    selection = _media(OWNER_A, item.id, sentence_translation=item.lesson.sentences[0].translation)
+    payload = {"items": [selection.model_dump(mode="json")]}
+    with _as_owner(OWNER_A, study, library):
+        first = client.post("/api/study-bank/items/bulk", json=payload)
+        again = client.post("/api/study-bank/items/bulk", json=payload)
+    assert first.status_code == again.status_code == 200
+    assert (first.json()["created"], again.json()["created"]) == (1, 0)
+    assert [row.text for row in study.list_items(OWNER_A, active=None)] == ["figure it out"]
+
+
+@pytest.mark.parametrize("provider", ["mock", "ollama"])
+def test_cloud_rejects_unverified_analysis_even_for_exact_source_text(cloud_repositories, provider):
+    _, study, library = cloud_repositories
+    lesson = _lesson()
+    # A provider name and complete status alone cannot establish real_success.
+    lesson.ai.provider = provider
+    item = library.create_for_owner(OWNER_A, lesson)
+    payload = {"items": [_media(OWNER_A, item.id).model_dump(mode="json")]}
+    with _as_owner(OWNER_A, study, library):
+        response = client.post("/api/study-bank/items/bulk", json=payload)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "unverified_ai_source"
+    assert study.list_items(OWNER_A, active=None) == []
 
 
 def test_cloud_api_authorizes_library_provenance_and_review_flow(cloud_repositories):
