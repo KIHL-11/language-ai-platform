@@ -1,8 +1,10 @@
 """No live keys, network or learning data. HTTP doubles exercise real wire formats."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from hashlib import sha256
 import json
+import sqlite3
 from threading import Barrier
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -18,12 +20,15 @@ from services.ai.runtime import Runtime
 from services.api import library_api
 from services.library.store import LearningLibraryStore
 from services.schemas.lesson import Lesson
+from services.training.lesson import create_lesson
 
 client = TestClient(app, base_url="http://127.0.0.1")
 ORIGIN = {"Origin": "http://127.0.0.1"}
 PERSONAL = ai.Session("personal", "local")
 SOURCE = "I managed to break the ice."
 DE = "Ich habe Zeit für das Gespräch geblockt."
+OTHER_DE = "Wir haben den Termin vor dem Mittagessen verschoben."
+REJECTED = "Nicht im Protokoll vorhanden"
 KEY = "synthetic-only-fixture-key"
 
 
@@ -211,6 +216,154 @@ def test_ac21_reject_bad_evidence_without_poisoning_other_task(http, bad):
     assert dims["translations"]["zh-CN"]["status"] == "real_success"
     http()
     assert lesson()["ai"]["status"] == "complete" and len(calls) == 3
+
+
+def german_batch():
+    return create_lesson(
+        "Synthetic German", [{"id": 37, "text": OTHER_DE}, {"id": 11, "text": DE}],
+        source_language="de", ai_session=PERSONAL, owner_scope=PERSONAL.scope,
+    )
+
+
+def german_wire(url, body, mutate):
+    assert url == "http://127.0.0.1:11434/api/chat"
+    response = wire(url, body)
+    rows = json.loads(response.json()["message"]["content"])["sentences"]
+    if "chunks" in rows[0]:
+        for row in rows:
+            if row["id"] == 37:
+                row["chunks"][0].update(pattern="Termin verschieben", evidence_texts=["Termin", "verschoben"])
+                row["keywords"][0]["evidence_texts"] = ["Mittagessen"]
+    else:
+        rows[0].update({"zh-CN": "我们推迟了预约。", "other": "We postponed the appointment."})
+    content = mutate(body["messages"][0]["content"], list(reversed(rows)))
+    return reply({"message": {"content": content if isinstance(content, str) else json.dumps({"sentences": content})}})
+
+
+@pytest.mark.parametrize("all_invalid", [False, True])
+def test_german_intelligence_isolates_failed_sentences_and_keeps_cache_clean(http, all_invalid):
+    def mutate(prompt, rows):
+        if prompt.startswith("Extract"):
+            for row in rows:
+                if all_invalid or row["id"] == 37:
+                    row["chunks"][0]["evidence_texts"] = [DE] if row["id"] == 37 else [REJECTED]
+                    row["chunks"][0]["meaning"] = REJECTED
+                    if row["id"] == 37:
+                        row["chunks"].append({**row["chunks"][0], "evidence_texts": ["Termin"]})
+                    row["keywords"][0]["evidence_texts"] = [REJECTED]
+                    row["grammar"] = "Mock grammar"
+        return rows
+
+    calls = http(lambda url, body: german_wire(url, body, mutate))
+    assert connect(action="connect", provider="ollama").status_code == 200
+    data = german_batch()
+    assert [row["id"] for row in data["sentences"]] == [37, 11]
+    assert data["sentences"][0]["text"] == OTHER_DE
+    assert data["sentences"][0]["translation"] == "我们推迟了预约。"
+    assert data["ai"] == {"provider": "ollama", "status": "partial"}
+    for field in ("chunks", "keywords", "grammar"):
+        failed = data["analysis"][37][field]
+        assert failed["status"] == "failed" and failed["data"] is None
+        assert failed["failure_reason"] == ("invalid_intelligence" if all_invalid else f"invalid_{field}")
+        assert failed["meta"]["model"] is None
+    good = data["analysis"][11]["chunks"]
+    if all_invalid:
+        assert good["status"] == "failed" and good["data"] is None
+    else:
+        assert good["status"] == "real_success"
+        assert good["meta"]["model"] == "qwen2.5:7b"
+        chunk = good["data"][0]
+        assert [DE[span["start"]:span["end"]] for span in chunk["spans"]] == ["Zeit", "geblockt"]
+    assert REJECTED not in json.dumps(data)
+
+    lesson_model = Lesson.model_validate(data)
+    runtime = Runtime(PERSONAL.scope)
+    snapshot = runtime.snapshot(lesson_model)
+    assert snapshot is not None and REJECTED not in snapshot[1]
+    assert snapshot[2][37].chunks.status == "failed" and snapshot[2][37].chunks.data is None
+    assert not runtime.verified(lesson_model)
+    with closing(sqlite3.connect(runtime.path)) as db:
+        cached = [json.loads(result) for (result,) in db.execute("SELECT result FROM cache")]
+    assert len(cached) == 1
+    assert all(set(row) == {"id", "zh-CN", "other"} for row in cached[0]["data"])
+    assert REJECTED not in json.dumps(cached)
+    replay = german_batch()
+    assert len(calls) == 3
+    assert replay["analysis"][37]["translations"]["zh-CN"]["meta"]["cached"]
+    assert not replay["analysis"][11]["chunks"]["meta"]["cached"]
+    if not all_invalid:
+        value = {"sentences": [{"id": 37, "value": "过去时说明"}]}
+        http(lambda url, body: reply({"message": {"content": json.dumps(value)}}))
+        before = data.pop("analysis")
+        payload = dict(lesson_id=data["id"], lesson=data, sentence_id=37, dimension="grammar",
+                       request_id=before[37]["grammar"]["meta"]["request_id"])
+        response = client.post("/api/v2/ai/retry", json=payload)
+        assert response.status_code == 200 and len(calls) == 4
+        url, request = calls[-1]
+        assert url == "http://127.0.0.1:11434/api/chat"
+        assert json.loads(request["json"]["messages"][1]["content"]) == [{"id": 37, "text": OTHER_DE}]
+        after = response.json()["analysis"]
+        assert after["37"] == {**before[37], "grammar": after["37"]["grammar"]}
+        assert after["37"]["grammar"]["data"] == "过去时说明"
+        assert after["11"] == before[11]
+        assert client.post("/api/v2/ai/retry", json=payload).status_code == 409
+
+
+@pytest.mark.parametrize("all_invalid", [False, True])
+def test_german_translation_isolates_failed_sentences_and_keeps_genuine_empty_dimensions(http, all_invalid):
+    def mutate(prompt, rows):
+        for row in rows:
+            if prompt.startswith("Extract"):
+                row.update(chunks=[], keywords=[])
+            elif all_invalid or row["id"] == 37:
+                row.update({"zh-CN": "Mock translation", "other": "Mock translation"})
+        return rows
+
+    http(lambda url, body: german_wire(url, body, mutate))
+    assert connect(action="connect", provider="ollama").status_code == 200
+    data = german_batch()
+    assert data["ai"]["status"] == "partial"
+    assert data["analysis"][37]["translations"]["zh-CN"]["status"] == "failed"
+    assert data["analysis"][37]["translations"]["en"]["data"] is None
+    good = data["analysis"][11]["translations"]["en"]
+    assert good["data"] == (None if all_invalid else "I reserved time.")
+    assert good["status"] == ("failed" if all_invalid else "real_success")
+    for field in ("chunks", "keywords"):
+        assert data["analysis"][37][field]["status"] == "real_success"
+        assert data["analysis"][37][field]["data"] == []
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("duplicate", "invalid_sentence_ids"), ("missing", "invalid_sentence_ids"),
+    ("wrong", "invalid_sentence_ids"), ("str_id", "invalid_schema"), ("bool_id", "invalid_schema"),
+    ("schema", "invalid_schema"), ("malformed", "invalid_schema"), ("truncated", "invalid_schema"),
+])
+def test_german_intelligence_rejects_bad_batch_before_isolation(http, case, reason):
+    def mutate(prompt, rows):
+        if not prompt.startswith("Extract"):
+            return rows
+        if case == "missing":
+            return rows[:1]
+        if case == "malformed":
+            return "not JSON"
+        if case == "truncated":
+            return json.dumps({"sentences": rows})[:-1]
+        if case == "schema":
+            rows[1]["chunks"][0]["start"] = 0
+        else:
+            rows[1]["id"] = {"duplicate": 11, "wrong": 99, "str_id": "37", "bool_id": True}[case]
+        return rows
+
+    calls = http(lambda url, body: german_wire(url, body, mutate))
+    assert connect(action="connect", provider="ollama").status_code == 200
+    data = german_batch()
+    for dims in data["analysis"].values():
+        assert dims["translations"]["zh-CN"]["status"] == "real_success"
+        for field in ("chunks", "keywords", "grammar"):
+            assert dims[field]["status"] == "failed" and dims[field]["data"] is None
+            assert dims[field]["failure_reason"] == reason
+    german_batch()
+    assert len(calls) == 3
 
 
 def test_schema_fallback_mixed_providers_are_verifiable(http, monkeypatch):
