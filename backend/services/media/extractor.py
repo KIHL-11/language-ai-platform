@@ -14,6 +14,7 @@ from services.transcript.rolling_captions import (
     reconstruct_caption_transcript,
 )
 from services.transcript.utterances import whisper_words_to_utterances
+from services.runtime import capabilities
 from services.runtime.optional import LazyExports
 
 # yt-dlp is a PROVIDERS dependency: imported on first use, not with this module.
@@ -128,6 +129,17 @@ def _cleanup_job_files(video_id: str, keep: str | None = None) -> None:
                 path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def ensure_runnable() -> None:
+    """503 before any work when URL extraction cannot run on this server.
+
+    yt-dlp first (``media.url_extraction``; a patched ``YoutubeDL`` counts as
+    installed), then ffmpeg (``media.ffmpeg``): every media download runs the
+    FFmpegExtractAudio postprocessor, which otherwise fails late as a 400.
+    """
+    _yt_dlp.get("YoutubeDL")
+    capabilities.ensure_installed(capabilities.FFMPEG)
 
 
 def extract_media(
