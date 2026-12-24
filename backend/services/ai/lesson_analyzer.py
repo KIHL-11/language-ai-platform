@@ -1,9 +1,15 @@
 import json
 import os
 import re
+from datetime import datetime, timezone
 from typing import Any
 
-from services.ai.llm_client import llm
+import requests
+from pydantic import BaseModel, ConfigDict, Field
+
+from services.ai.contracts import Dimensions, Envelope, Meta
+from services.ai.errors import LLMRateLimitError
+from services.ai.mock_provider import MockAIProvider
 from services.schemas.lesson import Chunk, Keyword
 
 
@@ -49,51 +55,14 @@ def parse_analysis_json(content: str) -> list[dict]:
 
     raise ValueError("AI response does not contain valid JSON analysis")
 
-def _mock_analysis(sentence: dict) -> dict:
-    text = sentence["text"]
 
-    words = text.replace(".", "").split()
-
-    keyword = words[-1] if words else ""
-
-    return {
-        "id": sentence["id"],
-        "text": text,
-        "translation": f"Mock translation: {text}",
-        "start": sentence["start"],
-        "end": sentence["end"],
-        "keywords": [
-            {
-                "word": keyword,
-                "meaning": "core expression",
-                "lemma": keyword,
-                "pos": "unknown",
-                "example": text
-            }
-        ],
-        "chunks": [
-            {
-                "text": text,
-                "meaning": "reusable spoken expression",
-                "usage": "daily conversation"
-            }
-        ],
-        "grammar": "Mock grammar analysis",
-        "ai_status": "ok",
-    }
-
-def mock_analyze_sentences(sentences: list[dict]) -> list[dict]:
-    return [
-        _mock_analysis(sentence)
-        for sentence in sentences
-    ]
 def get_batch_size() -> int:
-    raw_value = os.getenv("LESSON_AI_BATCH_SIZE", "10")
+    raw_value = os.getenv("LESSON_AI_BATCH_SIZE", "6")
     try:
         value = int(raw_value)
     except ValueError:
-        return 10
-    return value if value > 0 else 10
+        return 6
+    return min(value, 6) if value > 0 else 6
 
 
 def _empty_analysis(sentence: dict) -> dict:
@@ -110,122 +79,100 @@ def _empty_analysis(sentence: dict) -> dict:
     }
 
 
-def _validated_items(items: Any, model_type) -> list[dict]:
-    if not isinstance(items, list):
-        return []
-    validated = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        try:
-            validated.append(model_type.model_validate(item).model_dump())
-        except (TypeError, ValueError):
-            continue
-    return validated
+class LegacyResult(BaseModel):
+    """Compatibility for the explicit, injected single-target client only."""
+    model_config = ConfigDict(strict=True)
+    id: int
+    translation: str = Field(min_length=1)
+    grammar: str
+    chunks: list[Chunk]
+    keywords: list[Keyword]
 
 
-def _merge_batch(batch: list[dict], analyses: list[dict]) -> list[dict]:
-    allowed_ids = {sentence["id"] for sentence in batch}
-    by_id: dict[int, dict] = {}
-    for analysis in analyses:
-        analysis_id = analysis.get("id")
-        if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
-            continue
-        if analysis_id in allowed_ids and analysis_id not in by_id:
-            by_id[analysis_id] = analysis
-
-    merged = []
-    for sentence in batch:
-        result = _empty_analysis(sentence)
-        analysis = by_id.get(sentence["id"])
-        if analysis is not None:
-            translation = analysis.get("translation", "")
-            grammar = analysis.get("grammar", "")
-            result.update(
-                {
-                    "translation": translation if isinstance(translation, str) else "",
-                    "keywords": _validated_items(analysis.get("keywords"), Keyword),
-                    "chunks": _validated_items(analysis.get("chunks"), Chunk),
-                    "grammar": grammar if isinstance(grammar, str) else "",
-                    "ai_status": "ok",
-                }
-            )
-        merged.append(result)
-    return merged
+def _failed(reason: str):
+    return Envelope(status="failed", failure_reason=reason, error_message="分析失败，原文仍可用。")
 
 
-def _prompt_for_batch(
-    batch: list[dict], source_language: str, target_language: str
-) -> str:
-    payload = [{"id": sentence["id"], "text": sentence["text"]} for sentence in batch]
-    return f"""You are a language lesson analyst for English and German source material.
-Source language: {source_language}
-Translation target language: {target_language}
-
-Analyze every supplied sentence exactly once.
-- Preserve each id exactly and do not invent IDs.
-- Do not rewrite or return the source text.
-- Return JSON only: one array with one object per supplied id.
-- Each object must contain id, translation, keywords, chunks, and grammar.
-- Each keyword must contain word, meaning, lemma, pos, and example.
-- Choose only genuinely useful learning keywords.
-- Each chunk must contain text, meaning, and usage. Prefer natural spoken collocations,
-  fixed expressions, and reusable phrases.
-- Keep grammar concise and return an empty string when nothing needs explanation.
-- Write translation, meanings, usage, and grammar in {target_language}.
-
-Input:
-{json.dumps(payload, ensure_ascii=False)}
-"""
+def _dimensions(language: str, state: Envelope):
+    other = "de" if language == "en" else "en"
+    return Dimensions(translations={"zh-CN": state, other: state},
+                      chunks=state, keywords=state, grammar=state)
 
 
-def analyze_sentences(
-    sentences: list[dict],
-    source_language: str,
-    target_language: str = "zh-CN",
-    batch_size: int | None = None,
-    llm_client=None,
-) -> list[dict]:
-    if llm_client is None:
-        if os.getenv("AI_MODE", "").strip().lower() == "mock":
-            return mock_analyze_sentences(sentences)
-        llm_client = llm
+def _legacy_batch(client, batch, source_language, target_language):
+    content = client.chat([{"role": "user", "content": json.dumps({
+        "source_language": source_language, "target_language": target_language,
+        "sentences": [{"id": s["id"], "text": s["text"]} for s in batch],
+    })}])
+    items = [LegacyResult.model_validate(v) for v in parse_analysis_json(content)]
+    if sorted(x.id for x in items) != sorted(s["id"] for s in batch):
+        raise ValueError("Invalid source IDs")
+    return {x.id: x for x in items}
 
-    size = batch_size or get_batch_size()
 
+def analyze_with_status(sentences, source_language, target_language="zh-CN",
+                        batch_size=None, llm_client=None):
+    """No implicit network provider. P0-C will supply the two structured calls."""
+    rows = []
+    results = {}
+    size = batch_size if batch_size is not None else get_batch_size()
     if size <= 0:
-        size = get_batch_size()
-
-    analyzed: list[dict] = []
-
+        raise ValueError("Invalid batch size")
     for offset in range(0, len(sentences), size):
+        batch = sentences[offset:offset + size]
+        items = {}
+        if llm_client is None:
+            state = (MockAIProvider().preview() if MockAIProvider.enabled() else
+                     Envelope(status="unconfigured", failure_reason="no_provider_configured",
+                              error_message="尚未配置可用的 AI 分析服务。"))
+        else:
+            state = _failed("invalid_schema")
+            try:
+                items = _legacy_batch(llm_client, batch, source_language, target_language)
+            except (TimeoutError, requests.Timeout):
+                state = _failed("timeout")
+            except LLMRateLimitError:
+                state = _failed("rate_limited")
+            except (ValueError, TypeError):
+                state = _failed("invalid_schema")
+            except Exception:
+                state = _failed("provider_error")
+        for sentence in batch:
+            row = _empty_analysis(sentence)
+            rows.append(row)
+            dims = _dimensions(source_language, state)
+            results[row["id"]] = dims
+            item = items.get(row["id"])
+            if item is None:
+                continue
+            provider = getattr(llm_client, "provider", "")
+            if (not isinstance(provider, str) or not provider.strip() or provider.casefold().startswith("mock")
+                    or target_language not in dims.translations
+                    or not item.translation.strip()
+                    or item.translation.strip().casefold() == row["text"].strip().casefold()
+                    or "mock translation:" in item.translation.casefold()
+                    or "mock grammar" in item.grammar.casefold()
+                    or any(not c.text.strip() or not c.meaning.strip() for c in item.chunks)
+                    or any(not k.word.strip() for k in item.keywords)):
+                results[row["id"]] = _dimensions(source_language, _failed("invalid_semantics"))
+                continue
+            row.update(item.model_dump(exclude={"id"}), ai_status="ok")
+            meta = Meta(provider=provider, model=getattr(llm_client, "model", "legacy"),
+                        analyzed_at=datetime.now(timezone.utc))
 
-        batch = sentences[offset : offset + size]
+            def success(data):
+                return Envelope(status="real_success", data=data, meta=meta)
 
-        try:
-            content = llm_client.chat(
-                [
-                    {
-                        "role": "user",
-                        "content": _prompt_for_batch(
-                            batch,
-                            source_language=source_language,
-                            target_language=target_language,
-                        ),
-                    }
-                ]
+            results[row["id"]] = Dimensions(
+                translations={**dims.translations, target_language: success(row["translation"])},
+                chunks=success(row["chunks"]),
+                keywords=success(row["keywords"]),
+                grammar=success(row["grammar"] or []),
             )
+    return rows, results
 
-            analyses = parse_analysis_json(content)
 
-            analyzed.extend(
-                _merge_batch(batch, analyses)
-            )
-
-        except Exception:
-            analyzed.extend(
-                _empty_analysis(sentence)
-                for sentence in batch
-            )
-
-    return analyzed
+def analyze_sentences(sentences, source_language, target_language="zh-CN",
+                      batch_size=None, llm_client=None):
+    return analyze_with_status(sentences, source_language, target_language,
+                               batch_size, llm_client)[0]

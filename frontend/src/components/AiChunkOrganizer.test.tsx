@@ -10,9 +10,9 @@ const candidate = {
   candidate_id: 'candidate-1', state: 'proposed', version: 1, source_language: 'en',
   text: 'as far as i know', normalized_identity: 'as far as i know',
   suggested_meaning_zh: '据我所知', usage_note: '口语表达', example: 'As far as I know, it works.',
-  explanation_of_value: 'Reusable', quality_flags: ['mock_adapter'],
+  explanation_of_value: 'Reusable', quality_flags: [],
   evidence: { source_type: 'manual_text', quote: 'As far as I know, it works.', source_label: 'Manual learning text', evidence_start: 0, evidence_end: 16 },
-  proposal_model: 'mock-chunk-organizer', proposal_version: '1',
+  proposal_model: 'synthetic-fixture', proposal_version: '1',
   existing_study_item_id: null, existing_study_item_active: null, accepted_study_item_id: null,
 }
 
@@ -27,6 +27,25 @@ describe('AiChunkOrganizer', () => {
     fetchMock.mockReset()
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('distinguishes unconfigured providers from empty results', async () => {
+    fetchMock.mockImplementationOnce(() => response({detail: {code: 'no_provider_configured'}}, 503))
+    const user = userEvent.setup()
+    render(<AiChunkOrganizer learnerId="learner-1" />)
+    await user.type(screen.getByLabelText('Learning text'), 'As far as I know, it works.')
+    await user.click(screen.getByRole('button', { name: 'Generate candidates' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('尚未配置 AI')
+  })
+
+  it('disallows accepting legacy mock candidates', async () => {
+    fetchMock.mockImplementationOnce(() => response({candidates: [{...candidate, quality_flags: ['mock_adapter']}]}))
+    const user = userEvent.setup()
+    render(<AiChunkOrganizer learnerId="learner-1" />)
+    await user.type(screen.getByLabelText('Learning text'), 'As far as I know, it works.')
+    await user.click(screen.getByRole('button', { name: 'Generate candidates' }))
+    expect(await screen.findByText(/禁止入库/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', {name: 'Accept'})).not.toBeInTheDocument()
+  })
 
   it('does not generate or save until the learner explicitly acts', async () => {
     render(<AiChunkOrganizer learnerId="learner-1" />)

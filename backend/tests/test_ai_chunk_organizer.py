@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
+
 from fastapi.testclient import TestClient
 
 import app as app_module
-from services.ai_chunks.adapter import ProposedChunk
+from services.ai_chunks.adapter import DeterministicMockChunkAdapter, ProposedChunk
 from services.ai_chunks.service import AiChunkOrganizerService, AiChunkProviderError
 from services.ai_chunks.store import CandidateConflictError, CandidateNotFoundError, InMemoryAiChunkStore
 from services.api import ai_chunk_api
@@ -26,6 +27,7 @@ from services.schemas.study_bank import MediaStudyProvenance, StudyItemInput, St
 from services.study_bank.store import StudyBankStore
 
 
+pytestmark = pytest.mark.usefixtures("offline_chunk_source")
 NOW = datetime(2026, 10, 29, 9, 0, tzinfo=timezone.utc)
 USER_A = "candidate-user-a"
 USER_B = "candidate-user-b"
@@ -75,7 +77,7 @@ def decision(candidate, action="accept", key="decision-key-001", edit=None, user
 def test_mock_generates_grounded_english_and_german_candidates(tmp_path):
     library = LearningLibraryStore(tmp_path / "library.json", media_root=tmp_path / "media", clock=lambda: NOW)
     study = StudyBankStore(tmp_path / "study.json", clock=lambda: NOW)
-    service = AiChunkOrganizerService(library, study, clock=lambda: NOW)
+    service = AiChunkOrganizerService(library, study, adapter=DeterministicMockChunkAdapter(), clock=lambda: NOW)
     english = service.suggest(USER_A, manual_request())
     german = service.suggest(USER_A, manual_request(
         text="Auf jeden Fall kommt es darauf an.", key="request-key-0002", language="de"
@@ -84,6 +86,10 @@ def test_mock_generates_grounded_english_and_german_candidates(tmp_path):
         ("as far as i know", "据我所知"), ("it depends on", "这取决于")
     ]
     assert german.candidates[0].text == "auf jeden fall"
+    from services.ai_chunks.service import AiChunkValidationError
+    with pytest.raises(AiChunkValidationError, match="Unverified"):
+        service.decide(USER_A, english.batch_id, decision(english.candidates[0]))
+    assert study.list_items(USER_A, active=None) == []
     assert all(value.proposal_model == "mock-chunk-organizer" for value in english.candidates + german.candidates)
 
 

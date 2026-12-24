@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from pydantic import ValidationError
 
-from services.schemas.lesson import Lesson
+from services.schemas.lesson import Lesson, LessonSubmission
 from services.schemas.library import (
     LibraryItem,
     LibraryItemSummary,
@@ -240,6 +240,9 @@ class LearningLibraryStore:
                 None,
             )
             existing = items[existing_index] if existing_index is not None else None
+            if (existing and (lesson.ai.provider == "none" or isinstance(lesson, LessonSubmission))
+                    and existing.lesson.model_dump() != lesson.model_dump()):
+                raise LibraryConflictError("Import would replace an existing lesson")
             now = self._now()
             progress = (
                 validated_progress(progress_value, lesson)

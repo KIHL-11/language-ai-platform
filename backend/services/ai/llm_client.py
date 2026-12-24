@@ -5,21 +5,11 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
+from services.ai.errors import LLMAuthenticationError, LLMError, LLMRateLimitError
+
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(BACKEND_DIR / ".env")
-
-
-class LLMError(RuntimeError):
-    """Base error raised by the AI provider client."""
-
-
-class LLMAuthenticationError(LLMError):
-    """The configured API key was rejected by the provider."""
-
-
-class LLMRateLimitError(LLMError):
-    """The provider rejected the request because of quota or rate limits."""
 
 
 class LLMClient:

@@ -3,7 +3,12 @@ import { API_BASE_URL } from './apiBase'
 import type { SourceLanguage } from '../types/lesson'
 import type { AiChunkBatch, CandidateDecisionResult, CandidateEdit } from '../types/aiChunks'
 
+export class AnalysisUnavailable extends Error {}
+
 async function responseJson<T>(response: Response, action: string): Promise<T> {
+  if (response.status === 503 && (await response.json()).detail?.code === 'no_provider_configured') {
+    throw new AnalysisUnavailable()
+  }
   if (!response.ok) throw new Error(`${action} (${response.status})`)
   return await response.json() as T
 }

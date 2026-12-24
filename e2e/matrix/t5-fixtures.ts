@@ -72,30 +72,40 @@ export const LESSONS = [
 ]
 
 export async function seed(request: APIRequestContext) {
-  const existing: { items: { title: string }[] } = await (await request.get('/api/library/items')).json()
   for (const spec of LESSONS) {
-    // A non-empty source_url is required by the frontend lesson parser; these are synthetic.
+    // Exercise preview isolation before seeding independent, hand-authored media.
     const created = await request.post('/api/lesson/create', { data: spec })
     expect(created.ok(), 'mock lesson create').toBe(true)
-    const lesson = await created.json()
-    if (!existing.items.some((item) => item.title === lesson.title)) {
-      const saved = await request.post('/api/library/items', { data: { lesson, progress: { training_order: lesson.training_order } } })
-      expect(saved.ok(), 'library save').toBe(true)
+    const preview = await created.json()
+    expect(preview.analysis['1'].chunks.status).toBe('mock')
+    const rejected = await request.post('/api/library/items', { data: { lesson: preview } })
+    expect(rejected.status()).toBe(422)
+
+    const lesson = {
+      ...spec, id: spec.title === PLAIN_TITLE ? 't5-plain' : 't5-long',
+      source_language: 'en', target_language: 'zh-CN', level: 'B2', source: 'subtitles',
+      ai: { provider: 'none', status: 'failed' },
+      sentences: spec.sentences.map((s, index) => ({ ...s, id: index + 1 })),
     }
-    const memory = await request.post('/api/chunks/memory/from-lesson', { data: { user_id: LEARNER_ID, lesson } })
-    expect(memory.ok(), 'chunk memory seed').toBe(true)
-  }
-  // Save every Study candidate so Words & Chunks and Daily Review render real cards, not empty states.
-  const items: { items: { id: string }[] } = await (await request.get('/api/library/items')).json()
-  for (const item of items.items) {
+    const saved = await request.post('/api/library/items', { data: { lesson } })
+    expect(saved.ok(), 'transcript save').toBe(true)
+    const item = await saved.json()
     const response = await request.get(`/api/library/items/${item.id}/study-candidates`, { params: { user_id: LEARNER_ID } })
     expect(response.ok(), 'study candidates').toBe(true)
-    const { candidates } = await response.json() as { candidates: Record<string, unknown>[] }
-    if (!candidates.length) continue
-    const fields = ['kind', 'source_language', 'target_language', 'text', 'meaning', 'lemma', 'part_of_speech', 'example', 'usage'] as const
-    const bulk = candidates.map((c) => ({ ...Object.fromEntries(fields.map((f) => [f, c[f]])), user_id: LEARNER_ID, provenance: [c.provenance] }))
-    const saved = await request.post('/api/study-bank/items/bulk', { data: { items: bulk } })
-    expect(saved.ok(), 'study bank seed').toBe(true)
+    expect((await response.json()).candidates).toHaveLength(0)
+    const sentence = lesson.sentences[0]
+    const provenance = [{
+      source_type: 'media', library_item_id: item.id, lesson_id: lesson.id, source_url: lesson.source_url,
+      media_title: lesson.title, sentence_id: sentence.id, sentence_text: sentence.text,
+      start: sentence.start, end: sentence.end,
+    }]
+    const plain = spec.title === PLAIN_TITLE
+    const items = [
+      { kind: 'word', text: plain ? 'station' : 'Donaudampfschifffahrtsgesellschaftskapitän' },
+      { kind: 'chunk', text: plain ? 'bought two tickets' : 'narrow containers' },
+    ].map(entry => ({ ...entry, user_id: LEARNER_ID, source_language: 'en', target_language: 'zh-CN', provenance }))
+    const bulk = await request.post('/api/study-bank/items/bulk', { data: { items } })
+    expect(bulk.ok(), bulk.ok() ? 'manual word and chunk seed' : await bulk.text()).toBe(true)
   }
 }
 

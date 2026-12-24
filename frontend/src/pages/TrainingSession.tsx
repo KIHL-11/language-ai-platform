@@ -272,6 +272,8 @@ export default function TrainingSession({
     if (currentStage === 'blind_listening' && currentSentence) {
       return (
         <BlindListening
+          other={lesson.source_language === 'de' ? 'en' : 'de'}
+          analysis={lesson.analysis?.[currentSentence.id]}
           key={`${currentStage}-${currentSentence.id}-${devOverride?.revision ?? 0}`}
           sentence={currentSentence}
           sentenceIndex={sentenceIndex}
@@ -355,7 +357,7 @@ export default function TrainingSession({
         </button>
         <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <p className="text-sm text-[#66726e]">{lesson.title}</p>
+            {currentStage !== 'blind_listening' && <p className="text-sm text-[#66726e]">{lesson.title}</p>}
             <h1 className="mt-1 text-3xl font-semibold text-[#18211f]">
               {stageLabel}
             </h1>

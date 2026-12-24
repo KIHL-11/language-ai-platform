@@ -4,6 +4,9 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
+from services.ai.runtime import require_source
+from services.ai.workbench import view
+from services.retrieval.chunk_quality import sanitize_chunk_text
 from services.auth.identity import PersonalStorageDependency, owner_user_id
 from services.library.store import LibraryStoreError
 from services.schemas.lesson import SourceLanguage
@@ -138,6 +141,8 @@ def list_study_candidates(
         raise HTTPException(status_code=404, detail="Library item not found") from exc
     except LibraryStoreError as exc:
         raise HTTPException(status_code=500, detail="Could not read Learning Library") from exc
+    library_item = library_item.model_copy(update={"lesson": view(library_item.lesson, "personal")})
+    require_source(library_item.lesson)
     saved = _store_error(lambda: study_bank_store.list_items(user_id, active=None))
     return StudyCandidateResponse(candidates=generate_candidates(library_item, saved))
 
@@ -217,7 +222,7 @@ def save_study_items(
             owner_user_id(access.identity, value.user_id)
         repository = _store_for_access(access)
         for value in request.items:
-            _authorize_cloud_provenance(access, value)
+            _authorize_provenance(access, value)
             values.append(value.model_copy(update={"user_id": owner}))
         items, created = _store_error(
             lambda: repository.save_items_for_owner(owner, values)
@@ -227,6 +232,7 @@ def save_study_items(
     _store_error(study_bank_store.assert_readable)
     for item in request.items:
         _store_error(lambda item=item: normalized_identity(item))
+        _authorize_provenance(access, item)
     for item in request.items:
         if item.kind != "chunk":
             continue
@@ -297,11 +303,13 @@ def delete_study_item(
     return Response(status_code=204)
 
 
-def _authorize_cloud_provenance(access, value) -> None:
+def _authorize_provenance(access, value) -> None:
     for source in value.provenance:
         if isinstance(source, AiTextStudyProvenance):
             continue
         if isinstance(source, SpeakingStudyProvenance):
+            if not access.is_cloud:
+                continue
             raise HTTPException(
                 status_code=503,
                 detail={
@@ -311,7 +319,8 @@ def _authorize_cloud_provenance(access, value) -> None:
             )
         if not isinstance(source, MediaStudyProvenance):
             raise HTTPException(status_code=422, detail="Unsupported Study Bank provenance")
-        repository = access.library_repository
+        from services.api import library_api
+        repository = access.library_repository if access.is_cloud else library_api.library_store
         if repository is None:
             raise HTTPException(
                 status_code=503,
@@ -321,7 +330,8 @@ def _authorize_cloud_provenance(access, value) -> None:
                 },
             )
         try:
-            library_item = repository.get_for_owner(access.owner_user_id, source.library_item_id)
+            library_item = (repository.get_for_owner(access.owner_user_id, source.library_item_id)
+                            if access.is_cloud else repository.get_item(source.library_item_id))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Library provenance not found") from exc
         except LibraryStoreError as exc:
@@ -332,6 +342,8 @@ def _authorize_cloud_provenance(access, value) -> None:
                     "message": "Cloud Library provenance could not be verified.",
                 },
             ) from exc
+        scope = f"cloud:{access.owner_user_id}" if access.is_cloud else "personal"
+        library_item = library_item.model_copy(update={"lesson": view(library_item.lesson, scope)})
         sentence = next(
             (candidate for candidate in library_item.lesson.sentences if candidate.id == source.sentence_id),
             None,
@@ -360,6 +372,20 @@ def _authorize_cloud_provenance(access, value) -> None:
             raise HTTPException(status_code=422, detail="Study language does not match the authorized Lesson")
         if value.target_language != library_item.lesson.target_language:
             raise HTTPException(status_code=422, detail="Study target language does not match the authorized Lesson")
+        require_source(library_item.lesson, scope)
+        # Discontinuous evidence is not a contiguous substring. Accept only the
+        # exact server-grounded expression and meaning from this sentence.
+        dims = (library_item.lesson.analysis or {}).get(source.sentence_id)
+        if value.kind == "chunk" and dims and dims.chunks.status == "real_success" and any(
+            sanitize_chunk_text(row.get("text", "")) == value.text and row.get("meaning") == value.meaning
+            and len(row.get("evidence_spans", row.get("spans", []))) > 1
+            for row in dims.chunks.data
+        ):
+            continue
+        if not access.is_cloud and value.kind == "word" and any(
+            keyword.word == value.text for keyword in sentence.keywords
+        ):
+            continue
         sentence_tokens = _evidence_tokens(sentence.text)
         value_tokens = _evidence_tokens(value.text)
         if not value_tokens or not any(

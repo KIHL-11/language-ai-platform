@@ -169,6 +169,22 @@ describe('Listening Workspace', () => {
     expect(fake?.seek).toHaveBeenLastCalledWith(2)
   })
 
+  it('AC-22 removes transcript labels, hints and candidates and never reveals another row', async () => {
+    const user = userEvent.setup()
+    setup()
+    await user.click(screen.getByRole('button', { name: 'Show German' }))
+    expect(screen.getAllByText('Satz 2.').length).toBeGreaterThan(0)
+    await user.click(screen.getByRole('button', { name: 'Blind' }))
+    const hidden = () => expect(document.body.innerHTML).not.toMatch(/Sentence [123]\.|句子 [123]|Satz [123]|Fixture grammar|Words &amp; Chunks|Look up Sentence/)
+    hidden()
+    await user.click(screen.getByRole('button', { name: 'Reveal text' }))
+    expect(screen.getAllByText('Satz 2.').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Satz 1.')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Seek to sentence 1' }))
+    hidden()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/items/bulk'))).toBe(false)
+  })
+
   it('keeps display preferences while Blind reveal is transient', async () => {
     const user = userEvent.setup()
     setup()
