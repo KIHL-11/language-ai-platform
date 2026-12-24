@@ -411,7 +411,7 @@ def test_transcribe_with_a_broken_whisper_package_is_500_not_dependency_missing(
 
     monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
     monkeypatch.setattr(app_module, "_whisper", None)
-    monkeypatch.setattr(app_module, "available", lambda module: True)  # the package "is installed"
+    monkeypatch.setattr(optional, "available", lambda module: True)  # the package "is installed"
     monkeypatch.setattr(optional.importlib, "import_module", broken_import)
     monkeypatch.setattr(app_module.subprocess, "run", fake_ffmpeg)
 
