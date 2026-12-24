@@ -5,6 +5,7 @@ import hashlib
 import os
 import json
 import math
+import re
 
 import requests
 from pydantic import SecretStr
@@ -78,8 +79,6 @@ class Provider:
         personal = self.mode == "personal"
         if not (self.owner_scope == "personal" if personal else self.owner_scope.startswith("cloud:")):
             return False
-        if self.provider == "ollama":
-            return personal and self.model == "qwen2.5:7b"
         return bool(self.external and self.free_only and self._key and
                     (not personal if self.provider == "openrouter" else approved_key(self._key))
                     and self.model in FREE_MODELS[self.provider])
@@ -115,15 +114,34 @@ class Provider:
 
 class OllamaProvider(Provider):
     provider = "ollama"
-    model = "qwen2.5:7b"
     url = "http://127.0.0.1:11434/api/chat"
     sampling_cache_version = "sampling-v3"
 
+    def __init__(self, owner_scope: str, mode: Mode, *, model: str):
+        super().__init__(owner_scope, mode)
+        # Permit a simple local name and optional tag, with no registry or path.
+        component = r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*"
+        if (len(model) > 128 or not re.fullmatch(rf"{component}(?::{component})?", model)
+                or re.search(r"(?:^|[.:_-])cloud(?:$|[.:_-])", model, re.IGNORECASE)):
+            raise Failure("invalid_ollama_model")
+        self._model = model
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def is_configured(self):
+        return self.mode == "personal" and self.owner_scope == "personal"
+
     def _generate(self, messages, schema):
         messages[0]["content"] = schema_prompt(messages[0]["content"], schema)
-        return post(self.url, {"model": self.model, "stream": False, "messages": messages,
-                               "format": schema, "options": {"temperature": 0, "num_predict": 4096,
-                                                             "repeat_penalty": 1.1}})["message"]["content"]
+        result = post(self.url, {"model": self.model, "stream": False, "messages": messages,
+                                 "format": schema, "options": {"temperature": 0, "num_predict": 4096,
+                                                               "repeat_penalty": 1.1}})
+        # Exact identity keeps the existing adapter model cache and proof attribution valid.
+        if not isinstance(result, dict) or result.get("model") != self.model:
+            raise Failure("invalid_response_model")
+        return result["message"]["content"]
 
 
 class GeminiFreeProvider(Provider):
