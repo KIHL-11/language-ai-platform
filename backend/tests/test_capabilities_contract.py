@@ -33,7 +33,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
-from services.auth.identity import AuthenticatedPrincipal, get_trusted_identity_verifier
+from services.auth.identity import AuthenticatedPrincipal, InvalidAuthentication, get_trusted_identity_verifier
 from services.limits import SlidingWindowLimiter
 from services.runtime import capabilities
 from services.runtime.optional import OptionalDependencyMissing
@@ -330,22 +330,36 @@ def test_installed_groups_match_the_environment():
 
 # ---- the endpoint itself: identity rules and no leaks ----
 
-def test_capabilities_in_cloud_require_an_authenticated_session(monkeypatch):
-    from services.auth.identity import InvalidAuthentication
-
+@pytest.mark.parametrize(("failure", "status", "code"), [
+    (None, 503, "cloud_identity_not_configured"),
+    (RuntimeError, 503, "identity_verifier_unavailable"),
+    (InvalidAuthentication, 401, "authentication_invalid"),
+])
+def test_capabilities_in_cloud_require_a_working_verifier(monkeypatch, failure, status, code):
     monkeypatch.setenv("LANGUAGE_AI_DEPLOYMENT_MODE", "cloud")
-    client = TestClient(app_module.app)
-    assert client.get("/api/capabilities").json()["detail"]["code"] == "cloud_identity_not_configured"
+    monkeypatch.delenv("CLOUD_SESSION_DATABASE_URL", raising=False)
+    monkeypatch.delenv("CLOUD_SESSION_ORIGIN", raising=False)
+    if failure is None:
+        monkeypatch.delattr(app_module.app.state, "identity_verifier", raising=False)
+    else:
+        def verifier(_request):
+            raise failure("synthetic verifier failure")
 
-    def reject(_request):
-        raise InvalidAuthentication("bad session")
+        monkeypatch.setattr(app_module.app.state, "identity_verifier", verifier, raising=False)
+    response = TestClient(app_module.app).get("/api/capabilities")
+    assert response.status_code == status
+    assert response.json()["detail"]["code"] == code
+    assert "synthetic verifier failure" not in response.text
+    assert "X-Authenticated-User" not in response.headers
 
-    monkeypatch.setitem(app_module.app.dependency_overrides, get_trusted_identity_verifier, lambda: reject)
-    response = client.get("/api/capabilities")
-    assert response.status_code == 401
+
+def test_capabilities_in_cloud_require_an_authenticated_session(monkeypatch):
+    monkeypatch.setenv("LANGUAGE_AI_DEPLOYMENT_MODE", "cloud")
     monkeypatch.setitem(app_module.app.dependency_overrides, get_trusted_identity_verifier,
                         lambda: (lambda _request: None))
-    assert client.get("/api/capabilities").status_code == 401
+    response = TestClient(app_module.app).get("/api/capabilities")
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "authentication_required"
 
 
 @pytest.mark.parametrize("mode", ["personal", "cloud"])
