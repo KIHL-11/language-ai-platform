@@ -1,3 +1,6 @@
+import { TranslationToggles } from '../components/AnalysisPanel'
+import { useAnalysis } from '../components/useAnalysis'
+import { isPreview, summary } from '../types/analysis'
 import { useCallback, useState } from 'react'
 
 import SentenceCard from '../components/SentenceCard'
@@ -11,6 +14,9 @@ import TrainingSession from './TrainingSession'
 
 interface LessonViewerProps {
   lesson: Lesson
+  libraryItemId?: string
+  saveAction?: React.ReactNode
+  onLessonChange?: (lesson: Lesson) => void
   initialIsTraining?: boolean
   initialTrainingState?: TrainingSessionState
   onSessionChange?: (
@@ -19,24 +25,16 @@ interface LessonViewerProps {
   ) => void
 }
 
-const AI_STATUS_LABELS: Record<Lesson['ai']['status'], string> = {
-  complete: 'Complete',
-  partial: 'Partial',
-  failed: 'Failed',
-}
-
-const AI_STATUS_STYLES: Record<Lesson['ai']['status'], string> = {
-  complete: 'bg-[#e2eee9] text-[#135c4e]',
-  partial: 'bg-[#fff1d6] text-[#8a5707]',
-  failed: 'bg-[#fbe7e5] text-[#9d241b]',
-}
-
 export default function LessonViewer({
-  lesson,
+  lesson: initialLesson, libraryItemId, onLessonChange, saveAction,
   initialIsTraining = false,
   initialTrainingState,
   onSessionChange,
 }: LessonViewerProps) {
+  const work = useAnalysis(initialLesson, libraryItemId, onLessonChange)
+  const lesson = work.lesson
+  const other = lesson.source_language === 'de' ? 'en' : 'de'
+  const [visible, setVisible] = useState({ chinese: true, parallel: false })
   const devStageOverride = getDevStageOverride(
     window.location.search,
     import.meta.env.DEV,
@@ -110,14 +108,15 @@ export default function LessonViewer({
           <div>
             <dt className="text-xs text-[#66726e]">AI status</dt>
             <dd className="mt-1">
-              <span className={`inline-flex px-2 py-1 text-xs font-semibold ${AI_STATUS_STYLES[lesson.ai.status]}`}>
-                {AI_STATUS_LABELS[lesson.ai.status]}
+              <span className={`inline-flex px-2 py-1 text-xs font-semibold bg-[#eff3f2] text-[#24352f]`}>
+                {summary(lesson)}
               </span>
             </dd>
           </div>
         </dl>
       </header>
 
+      {saveAction && <div className="mt-5">{saveAction}</div>}
       {audioUrl && (
         <section className="mt-8 border-y border-[#c9d5d0] bg-white px-5 py-5 sm:px-6" aria-labelledby="lesson-audio-title">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
@@ -162,9 +161,11 @@ export default function LessonViewer({
           </span>
         </div>
 
-        <div className="space-y-5">
+        <TranslationToggles other={other} visible={visible} toggle={key => setVisible(v => ({ ...v, [key]: !v[key] }))} />
+        {work.error && <p role="alert" className="mt-3 text-red-800">{work.error}</p>}
+        <div className="mt-4 space-y-5">
           {lesson.sentences.map((sentence) => (
-            <SentenceCard key={sentence.id} sentence={sentence} />
+            <SentenceCard other={other} visible={visible} retry={isPreview(lesson) ? undefined : work} key={sentence.id} sentence={sentence} analysis={lesson.analysis?.[sentence.id]} />
           ))}
         </div>
       </section>

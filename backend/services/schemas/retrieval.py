@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from services.schemas.lesson import Lesson, SourceLanguage
+from services.schemas.lesson import LessonSubmission, SourceLanguage
 
 
 class RetrievalModel(BaseModel):
@@ -146,6 +146,6 @@ class ActiveRecallResponse(RetrievalModel):
 
 class StoreLessonMemoryRequest(RetrievalModel):
     user_id: str = Field(min_length=1, max_length=128)
-    lesson: Lesson
+    lesson: LessonSubmission
     source_media_id: str | None = Field(default=None, min_length=1, max_length=256)
 

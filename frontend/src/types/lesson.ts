@@ -75,6 +75,7 @@ export interface LessonAI {
 }
 
 export interface Lesson {
+  analysis?: Record<number, import('./analysis').Dimensions>
   id: string
   title: string
   source_url: string

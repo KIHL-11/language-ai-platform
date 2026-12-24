@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Lesson } from '../types/lesson'
 import {
   fetchActiveRecallChunks,
-  importLessonChunks,
+  chunkMemoryClient,
   recordChunkPractice,
   type ChunkMemory,
 } from './chunkMemory'
@@ -80,18 +80,8 @@ describe('chunk memory API client', () => {
     vi.unstubAllGlobals()
   })
 
-  it('imports the full lesson with learner and media provenance', async () => {
-    fetchMock.mockResolvedValue(response({ added: 2, total: 8 }))
-
-    await importLessonChunks('learner-id', lesson)
-
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/chunks\/memory\/from-lesson$/)
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-      user_id: 'learner-id',
-      lesson,
-      source_media_id: lesson.source_url,
-    })
+  it('does not expose a bypass for reviewed study saves', () => {
+    expect(chunkMemoryClient).not.toHaveProperty('importLessonChunks')
   })
 
   it('requests five backend-ranked chunks with language and current lesson exclusion', async () => {

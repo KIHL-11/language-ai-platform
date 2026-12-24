@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
+from services.ai.runtime import require_source
 from services.auth.identity import (
     IdentityDependency,
     PersonalStorageDependency,
@@ -16,7 +17,7 @@ from services.retrieval.chunk_memory import (
 from services.retrieval.chunk_quality import ChunkTextRejected
 from services.retrieval.chunk_store import ChunkStore
 from services.retrieval.retriever import ChunkRetriever, add_lesson_chunks
-from services.schemas.lesson import Lesson, SourceLanguage
+from services.schemas.lesson import LessonSubmission, SourceLanguage
 from services.schemas.retrieval import (
     ActiveRecallResponse,
     ChunkActiveRequest,
@@ -40,8 +41,9 @@ chunk_memory_service = ChunkMemoryService(chunk_store)
 
 @router.post("/chunks/from-lesson", response_model=StoreLessonChunksResponse)
 def store_chunks_from_lesson(
-    lesson: Lesson, _storage: PersonalStorageDependency
+    lesson: LessonSubmission, _storage: PersonalStorageDependency
 ):
+    require_source(lesson)
     added = add_lesson_chunks(lesson, chunk_store)
     return StoreLessonChunksResponse(added=len(added), total=chunk_store.count())
 
@@ -79,6 +81,7 @@ def save_lesson_chunk_memory(
     request: StoreLessonMemoryRequest, _storage: PersonalStorageDependency
 ):
     added = 0
+    require_source(request.lesson)
     for sentence in request.lesson.sentences:
         for chunk in sentence.chunks:
             if not chunk.text.strip():

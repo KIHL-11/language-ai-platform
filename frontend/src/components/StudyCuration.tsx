@@ -6,9 +6,9 @@ import {
   saveStudyItems,
 } from '../api/studyBank'
 import { getOrCreateLearnerId } from '../session/learnerSession'
+import { verifiedLesson } from '../types/analysis'
 import type { LibraryItem } from '../types/library'
 import type { StudyCandidate, StudyKind, StudyQuality } from '../types/studyBank'
-
 
 interface StudyCurationProps {
   item: LibraryItem
@@ -41,7 +41,10 @@ export default function StudyCuration({ item, onBack }: StudyCurationProps) {
     candidate.kind === kind && (quality === 'all' || candidate.quality === quality),
   ), [candidates, kind, quality])
 
+  const verified = verifiedLesson(item.lesson)
+
   async function save(values: StudyCandidate[]) {
+    if (!verified) return
     const unsaved = values.filter((candidate) => !candidate.already_saved && candidate.quality !== 'rejected')
     if (unsaved.length === 0) return
     setSaving(true)
@@ -84,16 +87,17 @@ export default function StudyCuration({ item, onBack }: StudyCurationProps) {
           <button key={value} type="button" aria-pressed={quality === value} onClick={() => setQuality(value)} className="h-10 border border-[#aebcb6] px-4 aria-pressed:bg-[#dce9e4]">{value === 'all' ? 'Show rejected' : value[0].toUpperCase() + value.slice(1)}</button>
         ))}
       </div>
+      <p className="mt-4 text-sm">{verified ? '请核对候选条目后点击 Save 或 Save Selected 确认加入 Study Bank。' : '仅经验证的真实分析可加入 Study Bank。'}</p>
       {loading && <p role="status" className="mt-6">Loading candidates…</p>}
       {error && <p role="alert" className="mt-6 text-[#8f1d14]">{error}</p>}
       {selected.size > 0 && (
-        <button type="button" disabled={saving} onClick={() => void save(candidates.filter((candidate) => selected.has(candidate.candidate_id)))} className="mt-6 h-10 bg-[#176b5b] px-5 text-white">Save Selected ({selected.size})</button>
+        <button type="button" disabled={!verified || saving} onClick={() => void save(candidates.filter((candidate) => selected.has(candidate.candidate_id)))} className="mt-6 h-10 bg-[#176b5b] px-5 text-white">Save Selected ({selected.size})</button>
       )}
       <ul className="mt-6 space-y-4">
         {visible.map((candidate) => (
           <li key={candidate.candidate_id} className="border-y border-[#ccd6d1] bg-white p-5">
             <div className="flex gap-3">
-              <input aria-label={`Select ${candidate.text}`} type="checkbox" disabled={candidate.already_saved || candidate.quality === 'rejected'} checked={selected.has(candidate.candidate_id)} onChange={(event) => setSelected((current) => {
+              <input aria-label={`Select ${candidate.text}`} type="checkbox" disabled={!verified || candidate.already_saved || candidate.quality === 'rejected'} checked={selected.has(candidate.candidate_id)} onChange={(event) => setSelected((current) => {
                 const next = new Set(current)
                 if (event.target.checked) next.add(candidate.candidate_id); else next.delete(candidate.candidate_id)
                 return next
@@ -107,7 +111,7 @@ export default function StudyCuration({ item, onBack }: StudyCurationProps) {
                 <p className="mt-1 text-sm text-[#66726e]">{candidate.provenance.sentence_translation}</p>
                 <p className="mt-2 text-xs">Quality: {candidate.quality} — {candidate.quality_reasons.join('; ')}</p>
               </div>
-              {candidate.already_saved ? <span className="text-sm text-[#176b5b]">Saved</span> : candidate.quality !== 'rejected' && <button type="button" disabled={saving} onClick={() => void save([candidate])} className="h-9 border border-[#176b5b] px-3">Save</button>}
+              {candidate.already_saved ? <span className="text-sm text-[#176b5b]">Saved</span> : candidate.quality !== 'rejected' && <button type="button" disabled={!verified || saving} onClick={() => void save([candidate])} className="h-9 border border-[#176b5b] px-3">Save</button>}
             </div>
           </li>
         ))}

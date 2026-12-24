@@ -1,4 +1,4 @@
-import type { Lesson, SourceLanguage } from '../types/lesson'
+import type { SourceLanguage } from '../types/lesson'
 import { API_BASE_URL } from './apiBase'
 
 export type PracticeOutcome = 'success' | 'partial' | 'failure'
@@ -76,39 +76,6 @@ async function requireJson(response: Response, action: string): Promise<unknown>
   }
 }
 
-export async function importLessonChunks(
-  learnerId: string,
-  lesson: Lesson,
-  signal?: AbortSignal,
-): Promise<{ added: number; total: number }> {
-  const body: {
-    user_id: string
-    lesson: Lesson
-    source_media_id?: string
-  } = { user_id: learnerId, lesson }
-  if (lesson.source_url && lesson.source_url.length <= 256) {
-    body.source_media_id = lesson.source_url
-  }
-  const response = await fetch(
-    `${API_BASE_URL}/api/chunks/memory/from-lesson`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
-    },
-  )
-  const value = await requireJson(response, 'Saving lesson memory failed')
-  if (
-    !isRecord(value) ||
-    !Number.isInteger(value.added) ||
-    !Number.isInteger(value.total)
-  ) {
-    throw new Error('Saving lesson memory returned an unexpected response.')
-  }
-  return { added: value.added as number, total: value.total as number }
-}
-
 export async function fetchActiveRecallChunks(
   request: ActiveRecallRequest,
   signal?: AbortSignal,
@@ -157,13 +124,11 @@ export async function recordChunkPractice(
 }
 
 export interface ChunkMemoryClient {
-  importLessonChunks: typeof importLessonChunks
   fetchActiveRecallChunks: typeof fetchActiveRecallChunks
   recordChunkPractice: typeof recordChunkPractice
 }
 
 export const chunkMemoryClient: ChunkMemoryClient = {
-  importLessonChunks,
   fetchActiveRecallChunks,
   recordChunkPractice,
 }

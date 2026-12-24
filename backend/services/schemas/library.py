@@ -3,7 +3,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from services.schemas.lesson import Lesson, TrainingStage
+from services.schemas.lesson import Lesson, LessonSubmission, TrainingStage
 from services.schemas.shadowing import ShadowingProgress
 
 
@@ -75,7 +75,7 @@ class LibraryListResponse(LibraryModel):
 
 
 class LibrarySaveRequest(LibraryModel):
-    lesson: Lesson
+    lesson: LessonSubmission
     progress: dict[str, Any] | None = None
 
 
