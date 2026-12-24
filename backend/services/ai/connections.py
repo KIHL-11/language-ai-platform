@@ -95,7 +95,9 @@ def connect(session, provider, key=None, *, consent=False, free=False):
         if session.personal:
             if provider not in ("ollama", "local_free_key") or key:
                 raise Failure("account_mode_mismatch")
-            chain = [OllamaProvider(session.scope, "personal")]
+            # Read once per grant. Only an unset variable takes the default.
+            chain = [OllamaProvider(session.scope, "personal",
+                                    model=os.getenv("LESSON_AI_OLLAMA_MODEL", "qwen2.5:7b"))]
             if provider == "local_free_key":
                 for name in ("gemini", "groq"):
                     raw = os.getenv("AI_" + name.upper() + "_FREE_KEY", "").strip()

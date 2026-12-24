@@ -26,8 +26,9 @@ def save(data):
     return response.json()["id"]
 
 
-def single(value):
-    return reply({"message": {"content": json.dumps({"sentences": [{"id": 1, "value": value}]})}})
+def single(body, value):
+    return reply({"model": body["model"],
+                  "message": {"content": json.dumps({"sentences": [{"id": 1, "value": value}]})}})
 
 
 def test_partial_independent_target_retry_and_replay(http, stores):
@@ -44,7 +45,7 @@ def test_partial_independent_target_retry_and_replay(http, stores):
     path = "/api/v2/ai/retry"
     assert client.post(path, json={**payload, "dimension": "zh-CN"}).status_code == 409
     assert client.post(path, json={**payload, "lesson": {**data, "title": "Tampered"}}).status_code == 422
-    http(lambda *_: single("I reserved time."))
+    http(lambda url, body: single(body, "I reserved time."))
     response = client.post(path, json=payload)
     assert response.status_code == 200, response.text
     new = response.json()
@@ -70,7 +71,7 @@ def test_ac08_reopen_transcript_retry_preserves_original(http, stores):
     assert current["analysis"] == data["analysis"]
     old = current["analysis"]["1"]["translations"]["zh-CN"]
     assert old["status"] == "unconfigured"
-    calls = http(lambda *_: single("我打破了僵局。"))
+    calls = http(lambda url, body: single(body, "我打破了僵局。"))
     payload = dict(lesson_id=data["id"], library_item_id=item, sentence_id=1,
                    dimension="zh-CN", request_id=old["meta"]["request_id"])
     assert client.post("/api/v2/ai/retry", json=payload).status_code == 422
@@ -89,7 +90,7 @@ def test_german_partial_library_retry_does_not_authorize_ai_study_candidates(htt
     path = f"/api/library/items/{item}"
     chunk = {"pattern": "Zeit blocken", "evidence_texts": ["Zeit", "geblockt"],
              "meaning": "预留时间", "usage": "口语"}
-    calls = http(lambda *_: single([chunk]))
+    calls = http(lambda url, body: single(body, [chunk]))
     assert connect(action="connect", provider="ollama").status_code == 200
     before = data["analysis"]["1"]["chunks"]
     response = client.post("/api/v2/ai/retry", json=dict(
@@ -169,7 +170,7 @@ def test_retry_intelligence_does_not_repeat_valid_fields(http, stores):
     dims = data.pop("analysis")["1"]
     assert dims["grammar"]["status"] == "failed"
     assert dims["chunks"]["status"] == "real_success"
-    http(lambda *_: single("一般过去时"))
+    http(lambda url, body: single(body, "一般过去时"))
     response = client.post("/api/v2/ai/retry", json=dict(
         lesson_id=data["id"], lesson=data, sentence_id=1,
         dimension="grammar", request_id=dims["grammar"]["meta"]["request_id"]))
@@ -184,7 +185,7 @@ def test_retry_rejects_duplicate_translation_before_cache(http):
     calls = http(lambda url, body: wire(url, body, lambda row: row.pop("other", None)))
     connect(action="connect", provider="ollama")
     data = lesson()
-    http(lambda *_: single("我成功打破僵局。"))
+    http(lambda url, body: single(body, "我成功打破僵局。"))
     for status in ("failed", "real_success"):
         translations = data.pop("analysis")["1"]["translations"]
         response = client.post("/api/v2/ai/retry", json=dict(
@@ -194,5 +195,5 @@ def test_retry_rejects_duplicate_translation_before_cache(http):
         data = response.json()
         assert data["analysis"]["1"]["translations"]["de"]["status"] == status
         assert data["analysis"]["1"]["translations"]["zh-CN"] == translations["zh-CN"]
-        http(lambda *_: single("Ich konnte das Eis brechen."))
+        http(lambda url, body: single(body, "Ich konnte das Eis brechen."))
     assert len(calls) == 4

@@ -78,7 +78,7 @@ def wire(url, body, mutate=None):
     if "googleapis" in url:
         return reply({"candidates": [{"content": {"parts": [{"text": content}]}}]})
     if "127.0.0.1" in url:
-        return reply({"message": {"content": content}})
+        return reply({"model": body["model"], "message": {"content": content}})
     return reply({"choices": [{"message": {"content": content}}]})
 
 
@@ -237,7 +237,8 @@ def german_wire(url, body, mutate):
     else:
         rows[0].update({"zh-CN": "我们推迟了预约。", "other": "We postponed the appointment."})
     content = mutate(body["messages"][0]["content"], list(reversed(rows)))
-    return reply({"message": {"content": content if isinstance(content, str) else json.dumps({"sentences": content})}})
+    return reply({"model": body["model"],
+                  "message": {"content": content if isinstance(content, str) else json.dumps({"sentences": content})}})
 
 
 @pytest.mark.parametrize("all_invalid", [False, True])
@@ -293,7 +294,7 @@ def test_german_intelligence_isolates_failed_sentences_and_keeps_cache_clean(htt
     assert not replay["analysis"][11]["chunks"]["meta"]["cached"]
     if not all_invalid:
         value = {"sentences": [{"id": 37, "value": "过去时说明"}]}
-        http(lambda url, body: reply({"message": {"content": json.dumps(value)}}))
+        http(lambda url, body: reply({"model": body["model"], "message": {"content": json.dumps(value)}}))
         before = data.pop("analysis")
         payload = dict(lesson_id=data["id"], lesson=data, sentence_id=37, dimension="grammar",
                        request_id=before[37]["grammar"]["meta"]["request_id"])
@@ -371,7 +372,7 @@ def test_schema_fallback_mixed_providers_are_verifiable(http, monkeypatch):
 
     def serve(url, body):
         if "127.0.0.1" in url and "Extract" in body["messages"][0]["content"]:
-            return reply({"message": {"content": "{}"}})
+            return reply({"model": body["model"], "message": {"content": "{}"}})
         return wire(url, body)
     calls = http(serve)
     result = lesson()
