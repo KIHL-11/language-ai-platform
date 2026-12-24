@@ -1,4 +1,5 @@
 import glob
+import logging
 import os
 import shutil
 import subprocess
@@ -39,6 +40,27 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
+
+logger = logging.getLogger(__name__)
+
+
+class _DiscardYtDlpLogs:
+    # Dependency messages can contain signed URLs, cookies, or command lines.
+    def debug(self, message):
+        pass
+
+    warning = error = debug
+
+
+def _is_requested_format_unavailable(error: Exception) -> bool:
+    # The pinned yt-dlp wraps its format-selection ExtractorError in DownloadError.
+    # Check the original message before yt-dlp adds the extractor name and video ID.
+    exc_info = getattr(error, "exc_info", None)
+    original = exc_info[1] if exc_info else error
+    return getattr(original, "orig_msg", None) == (
+        "Requested format is not available. Use --list-formats for a list of available formats"
+    )
+
 
 def get_whisper_model(source_language: str) -> str:
     return model_name_for_language(source_language)
@@ -161,8 +183,9 @@ def extract_media(
     )
     common_options = {
         "outtmpl": str(MEDIA / f"{video_id}.%(ext)s"),
-        "quiet": False,
-        "no_warnings": False,
+        "quiet": True,
+        "noprogress": True,
+        "logger": _DiscardYtDlpLogs(),
         "noplaylist": True,
         "socket_timeout": 30,
         "http_headers": {
@@ -170,8 +193,9 @@ def extract_media(
             "Accept-Language": accept_language,
             "Referer": "https://www.bilibili.com/" if is_bilibili else url,
         },
-        "extractor_args": {"youtube": {"player_client": ["android"]}},
     }
+    if node_path := shutil.which("node"):
+        common_options["js_runtimes"] = {"deno": {}, "node": {"path": node_path}}
 
     cookie_file = os.getenv("YT_COOKIES_FILE")
     if not cookie_file:
@@ -199,10 +223,12 @@ def extract_media(
         with YoutubeDL(subtitle_options) as downloader:
             downloader.extract_info(url, download=True)
     except DownloadError:
+        logger.warning("yt-dlp phase=subtitle_extraction reason=download_failed")
         _cleanup_job_files(video_id)
     except Exception:
+        logger.warning("yt-dlp phase=subtitle_extraction reason=extraction_failed")
         _cleanup_job_files(video_id)
-        raise
+        raise RuntimeError("Subtitle extraction failed") from None
 
     media_options = {
         **common_options,
@@ -218,16 +244,22 @@ def extract_media(
         "fragment_retries": 5,
     }
 
-    if start is not None and end is not None and end > start:
-        media_options["download_ranges"] = download_range_func(
-            None, [(start, end)]
-        )
-        media_options["force_keyframes_at_cuts"] = True
-
     keep_audio = None
     try:
-        with YoutubeDL(media_options) as downloader:
-            info = downloader.extract_info(url, download=True)
+        try:
+            if start is not None and end is not None and end > start:
+                media_options["download_ranges"] = download_range_func(
+                    None, [(start, end)]
+                )
+                media_options["force_keyframes_at_cuts"] = True
+            with YoutubeDL(media_options) as downloader:
+                info = downloader.extract_info(url, download=True)
+        except Exception as error:
+            if isinstance(error, DownloadError) and _is_requested_format_unavailable(error):
+                logger.warning("yt-dlp phase=format_selection reason=format_unavailable")
+                raise DownloadError("Requested media format is unavailable") from None
+            logger.warning("yt-dlp phase=media_download reason=download_failed")
+            raise DownloadError("Media download failed") from None
 
         mp3_paths = glob.glob(str(MEDIA / f"{video_id}*.mp3"))
         audio_file = os.path.basename(mp3_paths[0]) if mp3_paths else None

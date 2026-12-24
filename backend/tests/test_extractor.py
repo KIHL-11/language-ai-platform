@@ -159,6 +159,8 @@ def test_separate_vocals_cleans_partial_output_after_failure(monkeypatch, tmp_pa
 
 @pytest.mark.providers
 def test_extract_media_cleans_downloaded_subtitles(monkeypatch, tmp_path):
+    from yt_dlp import YoutubeDL
+
     SubtitleDownloader.calls = []
     monkeypatch.setattr(extractor_module, "MEDIA", tmp_path)
     monkeypatch.setattr(extractor_module, "YoutubeDL", SubtitleDownloader)
@@ -187,6 +189,30 @@ def test_extract_media_cleans_downloaded_subtitles(monkeypatch, tmp_path):
     assert "skip_download" not in media_options
     assert "writesubtitles" not in media_options
     assert "writeautomaticsub" not in media_options
+    for options, _ in SubtitleDownloader.calls:
+        with YoutubeDL(options, auto_init=False) as downloader:
+            assert "player_client" not in downloader.params.get("extractor_args", {}).get("youtube", {})
+            assert not downloader.params["remote_components"]
+
+
+@pytest.mark.parametrize("node_path", [None, "/test/bin/node"])
+def test_extract_media_builds_default_client_and_optional_node_opts(monkeypatch, tmp_path, node_path):
+    SubtitleDownloader.calls = []
+    monkeypatch.setattr(extractor_module, "MEDIA", tmp_path)
+    monkeypatch.setattr(extractor_module.shutil, "which", lambda name: {"node": node_path}[name])
+    monkeypatch.setitem(extractor_module.__dict__, "YoutubeDL", SubtitleDownloader)
+    monkeypatch.setitem(extractor_module.__dict__, "DownloadError", type("DownloadError", (Exception,), {}))
+    monkeypatch.setitem(extractor_module.__dict__, "download_range_func", lambda *args: None)
+
+    extractor_module.extract_media("https://example.invalid/video", None, None)
+
+    assert len(SubtitleDownloader.calls) == 2
+    for options, _ in SubtitleDownloader.calls:
+        assert "extractor_args" not in options
+        if node_path:
+            assert options["js_runtimes"] == {"deno": {}, "node": {"path": node_path}}
+        else:
+            assert "js_runtimes" not in options
 
 
 @pytest.mark.providers
@@ -244,7 +270,7 @@ def test_extract_media_cleans_downloaded_subtitles_after_parse_failure(
 
 @pytest.mark.providers
 def test_subtitle_download_error_continues_to_media_and_whisper(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, caplog
 ):
     SubtitleFailureThenMediaDownloader.calls = []
     whisper_calls = []
@@ -270,6 +296,8 @@ def test_subtitle_download_error_continues_to_media_and_whisper(
 
     assert result["source"] == "whisper"
     assert result["sentences"][0]["text"] == "Fallback transcript."
+    assert "phase=subtitle_extraction reason=download_failed" in caplog.text
+    assert "HTTP Error 429" not in caplog.text
     assert len(whisper_calls) == 1
     assert whisper_calls[0][0].read_bytes() == b"audio"
     assert whisper_calls[0][1] == "en"
