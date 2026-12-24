@@ -58,6 +58,10 @@ def approved_key(key: SecretStr) -> bool:
     return digest in os.getenv("AI_VERIFIED_FREE_KEY_SHA256", "").split(",")
 
 
+def schema_prompt(prompt, schema):
+    return prompt + "\nJSON schema: " + json.dumps(schema)
+
+
 class Provider:
     provider: str
     model: str
@@ -100,7 +104,7 @@ class Provider:
             raise Failure("invalid_schema") from None
 
     def _generate(self, messages, schema):
-        messages[0]["content"] += "\nJSON schema: " + json.dumps(schema)
+        messages[0]["content"] = schema_prompt(messages[0]["content"], schema)
         body = {"model": self.model, "messages": messages, "temperature": 0, "max_tokens": 4096,
                 "response_format": {"type": "json_object"}}
         if self.provider == "openrouter":
@@ -113,9 +117,10 @@ class OllamaProvider(Provider):
     provider = "ollama"
     model = "qwen2.5:7b"
     url = "http://127.0.0.1:11434/api/chat"
-    sampling_cache_version = "sampling-v2"
+    sampling_cache_version = "sampling-v3"
 
     def _generate(self, messages, schema):
+        messages[0]["content"] = schema_prompt(messages[0]["content"], schema)
         return post(self.url, {"model": self.model, "stream": False, "messages": messages,
                                "format": schema, "options": {"temperature": 0, "num_predict": 4096,
                                                              "repeat_penalty": 1.1}})["message"]["content"]
