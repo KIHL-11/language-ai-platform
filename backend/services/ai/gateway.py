@@ -102,6 +102,8 @@ def route(session, grant, runtime, task, language, batch, *, field=None, sibling
                     or (adapter.provider != "ollama" and not external_allowed())):
                 continue
             version = "|".join((version_id, language, other, adapter.provider, adapter.model))
+            if adapter.sampling_cache_version:
+                version += "|" + adapter.sampling_cache_version
             key = cache_key(text, task, version)
             eligible.append((adapter, key))
             saved = runtime.get(key)
