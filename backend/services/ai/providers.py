@@ -62,6 +62,7 @@ class Provider:
     provider: str
     model: str
     url: str
+    sampling_cache_version = ""
 
     def __init__(self, owner_scope: str, mode: Mode, key: SecretStr | None = None, *,
                  external=False, free_only=False):
@@ -112,10 +113,12 @@ class OllamaProvider(Provider):
     provider = "ollama"
     model = "qwen2.5:7b"
     url = "http://127.0.0.1:11434/api/chat"
+    sampling_cache_version = "sampling-v2"
 
     def _generate(self, messages, schema):
         return post(self.url, {"model": self.model, "stream": False, "messages": messages,
-                               "format": schema, "options": {"temperature": 0, "num_predict": 4096}})["message"]["content"]
+                               "format": schema, "options": {"temperature": 0, "num_predict": 4096,
+                                                             "repeat_penalty": 1.1}})["message"]["content"]
 
 
 class GeminiFreeProvider(Provider):
