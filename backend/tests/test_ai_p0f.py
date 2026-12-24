@@ -83,6 +83,39 @@ def test_ac08_reopen_transcript_retry_preserves_original(http, stores):
     assert len(calls) == 1 and stores.read_bytes() == original
 
 
+def test_german_partial_library_retry_does_not_authorize_ai_study_candidates(http, stores):
+    data = lesson(german=True)
+    item = save(data)
+    path = f"/api/library/items/{item}"
+    chunk = {"pattern": "Zeit blocken", "evidence_texts": ["Zeit", "geblockt"],
+             "meaning": "预留时间", "usage": "口语"}
+    calls = http(lambda *_: single([chunk]))
+    assert connect(action="connect", provider="ollama").status_code == 200
+    before = data["analysis"]["1"]["chunks"]
+    response = client.post("/api/v2/ai/retry", json=dict(
+        lesson_id=data["id"], library_item_id=item, sentence_id=1,
+        dimension="chunks", request_id=before["meta"]["request_id"],
+    ))
+    assert response.status_code == 200 and len(calls) == 1
+    partial = client.get(path).json()["lesson"]
+    assert partial["ai"]["status"] == "partial"
+    assert partial["analysis"]["1"]["chunks"]["status"] == "real_success"
+    assert partial["analysis"]["1"]["chunks"]["data"][0]["text"] == "Zeit … geblockt"
+    params = {"user_id": "learner-one"}
+    listing = client.get(path + "/study-candidates", params=params)
+    assert listing.status_code == 422 and listing.json()["detail"]["code"] == "unverified_ai_source"
+    source = {"source_type": "media", "library_item_id": item, "lesson_id": data["id"],
+              "source_url": data["source_url"], "media_title": data["title"], "sentence_id": 1,
+              "sentence_text": DE, "sentence_translation": "", "start": 0.0, "end": 0.0}
+    study = "/api/study-bank/items"
+    bulk = client.post(study + "/bulk", json={"items": [{
+        **params, "kind": "chunk", "source_language": "de", "target_language": "zh-CN",
+        "text": "Zeit … geblockt", "meaning": "预留时间", "provenance": [source],
+    }]})
+    assert bulk.status_code == 422 and bulk.json()["detail"]["code"] == "unverified_ai_source"
+    assert client.get(study, params=params).json()["items"] == []
+
+
 def test_ac26_de_evidence_manual_study_and_reopen(http, stores):
     def example(row):
         if "chunks" in row:

@@ -138,8 +138,6 @@ def validate(result, batch, field=None, sibling=None):
                     continue
             if "zh-CN" in valid and norm(valid["zh-CN"]) == norm(valid.get("other", "")):
                 valid.pop("other", None)
-            if not valid:
-                raise Failure("invalid_translation")
             output.append(valid)
         else:
             valid = {}
@@ -150,7 +148,9 @@ def validate(result, batch, field=None, sibling=None):
                         valid[name] = check_field(name, value, source)
                     except Failure:
                         continue
-            if not valid:
-                raise Failure("invalid_intelligence")
             output.append(valid)
+    # Keep one slot per input so a rejected sentence cannot shift valid results.
+    # A wholly invalid task still follows the existing provider failure path.
+    if not any(output):
+        raise Failure("invalid_translation" if isinstance(result, Translations) else "invalid_intelligence")
     return output
