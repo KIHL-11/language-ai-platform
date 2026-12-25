@@ -9,6 +9,7 @@ export interface LessonFromUrlRequest {
   start?: number
   end?: number
   vocals?: boolean
+  subtitle_first?: boolean
 }
 
 function getErrorDetail(body: unknown): string | null {

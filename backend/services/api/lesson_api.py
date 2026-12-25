@@ -64,7 +64,13 @@ def generate_lesson(data: Transcript, identity: IdentityDependency):
 def generate_lesson_from_url(
     request: LessonFromUrlRequest, _storage: PersonalStorageDependency
 ):
-    if extract_media is media_extractor.extract_media:  # a replaced extractor brings its own dependencies
+    subtitle_first = (
+        request.subtitle_first
+        and request.start is None
+        and request.end is None
+        and not request.vocals
+    )
+    if not subtitle_first and extract_media is media_extractor.extract_media:
         media_extractor.ensure_runnable()
     try:
         extracted = extract_media(
@@ -73,10 +79,13 @@ def generate_lesson_from_url(
             request.end,
             request.vocals,
             request.source_language,
+            **({"subtitle_first": True} if subtitle_first else {}),
         )
     except OptionalDependencyMissing:
         raise
     except Exception as exc:
+        if subtitle_first:
+            raise HTTPException(status_code=400, detail="Media extraction failed") from None
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if not extracted.get("sentences") or extracted.get("source") not in {

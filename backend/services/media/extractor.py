@@ -1,5 +1,6 @@
 import glob
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from services.media.subtitles import get_subtitle_languages, parse_vtt_windows
 from services.transcription.local_whisper import get_local_whisper_model, model_name_for_language
@@ -141,6 +143,78 @@ def _select_vtt(paths: list[str], source_language: str) -> str:
     return sorted(paths)[0]
 
 
+def _valid_caption_range(start: float, end: float) -> bool:
+    return all(
+        type(value) in (int, float) and math.isfinite(value) for value in (start, end)
+    ) and 0 <= start < end
+
+
+def _subtitle_first_transcript(
+    info: dict, video_id: str, languages: list[str]
+) -> tuple[dict | None, str]:
+    tracks = info.get("requested_subtitles")
+    title = info.get("title") or ""
+    if not isinstance(title, str):
+        return None, "invalid_track"
+    if not tracks:
+        return None, "missing_track"
+    if not isinstance(tracks, dict):
+        return None, "invalid_track"
+    paths = {path.name: path for path in MEDIA.glob(f"{video_id}.*.vtt")}
+    reason = "language_mismatch"
+    for language in languages:
+        for tag, track in tracks.items():
+            if not isinstance(tag, str) or tag.lower() != language.lower():
+                continue
+            if not isinstance(track, dict) or track.get("ext") != "vtt":
+                reason = "invalid_track"
+                continue
+            try:
+                query = urlsplit(track.get("url") or "").query
+            except (TypeError, ValueError, UnicodeError):
+                reason = "invalid_track"
+                continue
+            if "tlang" in parse_qs(query, keep_blank_values=True):
+                continue
+            path = paths.get(f"{video_id}.{tag}.vtt")
+            if path is None:
+                reason = "missing_track"
+                continue
+            try:
+                windows = parse_vtt_windows(path)
+                if any(not _valid_caption_range(window.start, window.end) for window in windows):
+                    reason = "invalid_timing"
+                    continue
+                transcript = reconstruct_caption_transcript(windows)
+                if transcript.requires_review:
+                    reason = "requires_review"
+                    continue
+                rows = transcript.utterances
+                if not rows or any(
+                    not isinstance(row["text"], str) or not row["text"].strip()
+                    for row in rows
+                ):
+                    reason = "empty_transcript"
+                    continue
+                if any(not _valid_caption_range(row["start"], row["end"]) for row in rows):
+                    reason = "invalid_timing"
+                    continue
+                if any(current["start"] < previous["start"] for previous, current in zip(rows, rows[1:])):
+                    reason = "invalid_timing"
+                    continue
+                return {
+                    "title": title,
+                    "audio_url": None,
+                    "sentences": normalize_sentences(rows),
+                    "source": "subtitles",
+                    "vocals": None,
+                    "transcript_quality_flags": list(transcript.quality_flags),
+                }, ""
+            except Exception:
+                reason = "parse_failed"
+    return None, reason
+
+
 def _cleanup_job_files(video_id: str, keep: str | None = None) -> None:
     keep_path = Path(keep).resolve() if keep else None
     for path in MEDIA.glob(f"{video_id}*"):
@@ -170,6 +244,8 @@ def extract_media(
     end: float | None,
     vocals: bool = False,
     source_language: str = "en",
+    *,
+    subtitle_first: bool = False,
 ) -> dict:
     # Resolved before any work: without yt-dlp this raises OptionalDependencyMissing (503).
     YoutubeDL = _yt_dlp.get("YoutubeDL")
@@ -219,16 +295,38 @@ def extract_media(
         "retries": 0,
         "fragment_retries": 0,
     }
-    try:
-        with YoutubeDL(subtitle_options) as downloader:
-            downloader.extract_info(url, download=True)
-    except DownloadError:
-        logger.warning("yt-dlp phase=subtitle_extraction reason=download_failed")
-        _cleanup_job_files(video_id)
-    except Exception:
-        logger.warning("yt-dlp phase=subtitle_extraction reason=extraction_failed")
-        _cleanup_job_files(video_id)
-        raise RuntimeError("Subtitle extraction failed") from None
+    if subtitle_first:
+        try:
+            try:
+                with YoutubeDL(subtitle_options) as downloader:
+                    subtitle_info = downloader.extract_info(url, download=True)
+            except Exception:
+                reason = "download_failed"
+            else:
+                try:
+                    result, reason = _subtitle_first_transcript(
+                        subtitle_info, video_id, subtitle_languages
+                    )
+                except Exception:
+                    reason = "invalid_track"
+                else:
+                    if result is not None:
+                        return result
+            logger.warning("yt-dlp phase=subtitle_first reason=%s", reason)
+        finally:
+            _cleanup_job_files(video_id)
+        capabilities.ensure_installed(capabilities.FFMPEG)
+    else:
+        try:
+            with YoutubeDL(subtitle_options) as downloader:
+                downloader.extract_info(url, download=True)
+        except DownloadError:
+            logger.warning("yt-dlp phase=subtitle_extraction reason=download_failed")
+            _cleanup_job_files(video_id)
+        except Exception:
+            logger.warning("yt-dlp phase=subtitle_extraction reason=extraction_failed")
+            _cleanup_job_files(video_id)
+            raise RuntimeError("Subtitle extraction failed") from None
 
     media_options = {
         **common_options,
@@ -277,7 +375,7 @@ def extract_media(
         sentences = []
         source = None
         transcript_quality_flags: list[str] = []
-        vtt_paths = glob.glob(str(MEDIA / f"{video_id}*.vtt"))
+        vtt_paths = [] if subtitle_first else glob.glob(str(MEDIA / f"{video_id}*.vtt"))
         if vtt_paths:
             windows = parse_vtt_windows(_select_vtt(vtt_paths, source_language))
             if start is not None and end is not None:
