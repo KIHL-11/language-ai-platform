@@ -1,0 +1,4 @@
+# Append one approved upgrade per line: package exact-old-version exact-new-version
+# Use the version strings from pip's reports, including any local version suffix.
+# Keep historical entries in order. Only entries appended relative to main apply.
+# Each CI architecture must use each new entry in at least one of its two indexes.

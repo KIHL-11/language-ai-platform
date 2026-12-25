@@ -56,16 +56,24 @@ jobs:
           /tmp/pip-tool/bin/pip --python /tmp/core-venv/bin/python check
           du -s --block-size=1M /tmp/core-venv
           du -s --apparent-size --block-size=1M /tmp/core-venv
-      - name: A1 - full install resolves to the identical set (base main vs HEAD split files)
+      - name: A1 - full install changes only by exact declared upgrades
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || 'origin/main' }}
         run: |
           set -euo pipefail
           base="$(git merge-base HEAD "$BASE_REF")"
           echo "A1 base: $base  head: $HEAD_SHA"
+          /tmp/pip-tool/bin/python -B -m unittest discover -s backend/ci -p test_check_a1_upgrades.py -v
           mkdir -p "$RUNNER_TEMP/a1/base" "$RUNNER_TEMP/a1/head"
           git archive "$base" backend | tar -x -C "$RUNNER_TEMP/a1/base"
           git archive HEAD backend | tar -x -C "$RUNNER_TEMP/a1/head"
+          declarations=backend/requirements-a1-upgrades.txt
+          historical="$RUNNER_TEMP/a1/base-upgrades.txt"
+          : > "$historical"
+          if [ -n "$(git ls-tree "$BASE_REF" -- "$declarations")" ]; then
+            git show "$BASE_REF:$declarations" > "$historical"
+          fi
+          git show "HEAD:$declarations" > "$RUNNER_TEMP/a1/head-upgrades.txt"
           for side in base head; do
             for index in cpu pypi; do
               extra=(); [ "$index" = cpu ] && extra=(--extra-index-url https://download.pytorch.org/whl/cpu)
@@ -73,24 +81,8 @@ jobs:
                 -r "$RUNNER_TEMP/a1/$side/backend/requirements.txt" "${extra[@]}"
             done
           done
-          python3 - "$RUNNER_TEMP/a1" "$base" <<'PY'
-          import json, sys
-          root, base = sys.argv[1], sys.argv[2]
-          result, ok = {"base": base}, True
-          for index in ("cpu", "pypi"):
-              sets = {side: sorted(f"{i['metadata']['name'].lower()}=={i['metadata']['version']}"
-                                   for i in json.load(open(f"{root}/{side}-{index}.json"))["install"])
-                      for side in ("base", "head")}
-              same = sets["base"] == sets["head"]
-              ok &= same
-              result[index] = {"base_count": len(sets["base"]), "head_count": len(sets["head"]), "identical": same,
-                               "only_base": sorted(set(sets["base"]) - set(sets["head"])),
-                               "only_head": sorted(set(sets["head"]) - set(sets["base"]))}
-          result["identical"] = ok
-          print(json.dumps(result, indent=2))
-          json.dump(result, open(f"{root}/a1.json", "w"), indent=2)
-          sys.exit(0 if ok else 1)
-          PY
+          /tmp/pip-tool/bin/python -B backend/ci/check_a1_upgrades.py "$RUNNER_TEMP/a1" "$base" \
+            "$historical" "$RUNNER_TEMP/a1/head-upgrades.txt"
       - name: Must be CORE only
         run: |
           /tmp/core-venv/bin/python - <<'PY'
