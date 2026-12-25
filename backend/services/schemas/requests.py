@@ -13,6 +13,7 @@ class LessonFromUrlRequest(BaseModel):
     start: float | None = None
     end: float | None = None
     vocals: bool = False
+    subtitle_first: bool = False
 
     @model_validator(mode="after")
     def validate_time_range(self):

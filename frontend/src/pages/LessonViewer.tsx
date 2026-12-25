@@ -117,6 +117,12 @@ export default function LessonViewer({
       </header>
 
       {saveAction && <div className="mt-5">{saveAction}</div>}
+      {lesson.source === 'subtitles' && !audioUrl && (
+        <p role="status" className="mt-5 border-l-4 border-[#b7791f] pl-3 text-sm text-[#293430]">
+          The transcript is available for practice. Lesson and segment playback and
+          reference-audio shadowing require a lesson with audio.
+        </p>
+      )}
       {audioUrl && (
         <section className="mt-8 border-y border-[#c9d5d0] bg-white px-5 py-5 sm:px-6" aria-labelledby="lesson-audio-title">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
