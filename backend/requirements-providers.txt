@@ -6,7 +6,7 @@
 edge-tts==7.3.1
 
 # 视频/音频提取（字幕优先，没字幕走 LOCAL AI 的 Whisper）
-yt-dlp==2026.6.9
+yt-dlp==2026.12.12
 
 # 发音评测（Azure；可选功能，没配 key 会自动退回浏览器识别，不影响其余模式）
 azure-cognitiveservices-speech==1.50.0
