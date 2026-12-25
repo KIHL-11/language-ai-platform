@@ -1,0 +1,24 @@
+pr	draft	head	base_sha	base_branch	files	title
+114	True	c246f03398d374e5a1271554fbb61a15e59b1db5	5bb2614b1b92d42dbccd9c25d3066154dc84b820	main	36	fix(frontend): T7 responsive layout remediation (F1/F2/F3/F5, F4 with #110)
+113	True	96700113e3f35da7af5a327a84c681250c566b4a	5bb2614b1b92d42dbccd9c25d3066154dc84b820	main	66	[DO NOT MERGE] Frontend Reliability integration candidate (T6)
+110	True	22421d34e2d6018dee8b199e3b7e566335633096	5bb2614b1b92d42dbccd9c25d3066154dc84b820	main	27	Frontend Reliability: Dictionary Popover repro (T1) + scrollend/clamp fix (T3/T4)
+106	True	173c8c6b2624accaab6eb77301f9b2a4e570856d	5bb2614b1b92d42dbccd9c25d3066154dc84b820	main	58	[Draft][Phase 9.1] Deployment engineering: Terraform, reproducible ARM64/x86_64 releases, hardened systemd + Caddy, isolated validation
+88	True	04273c8fe003d884848228b45bc4fab30696428b	b552f99fb4388c6c8980e9750705581a7fd1c67b	main	5	[Draft][Cloud P1 · PR-P] Personal backup, verify and isolated restore
+85	True	9dc60eceb51f515af40d34883b38f5d1d737d820	91ee96619a0ca76004b60a8d8131694f9a48719c	claude/p8-b4-cloud-study-bank	20	P8-B5: Cloud Daily Review two-tab safety and learner-local daily quota
+84	True	91ee96619a0ca76004b60a8d8131694f9a48719c	c89b94bf5c49f045e3c67444e729577129e92a28	claude/p8-b3-cloud-dictionary-chunks	14	P8-B4: cloud Save Word into the owner's Study Bank and Daily Review
+83	True	c89b94bf5c49f045e3c67444e729577129e92a28	6082c9cedf37b0488356598b7241c39675a7eda1	claude/p8-b2-guided-listening	24	P8-B3: cloud dictionary (synthetic EN/DE) and Cloud AI Chunk from Library lessons
+82	True	6082c9cedf37b0488356598b7241c39675a7eda1	dfd243be94d373a5f4bf75b8a530a4e80762ecf9	claude/p8-b1-library-reliability	30	P8-B2: revision-checked cloud progress and Cloud Guided/Listening (Issue #58 item 4)
+81	True	dfd243be94d373a5f4bf75b8a530a4e80762ecf9	eb7e902f89bae78c9ed694a0113420557a15368b	main	14	P8-B1: cloud Library media integrity and reliable cleanup worker (Issue #58)
+80	True	fe83e4e92069c81a16fe9f622ca78b99ce056af3	584283edbdd94ec64c12b10b8f49578ee10567d2	claude/p8-05b2-account-identity	20	P8-05B3: add/change verified email; auth data maintenance
+79	True	584283edbdd94ec64c12b10b8f49578ee10567d2	abf95ad0f4e574a6e62d674bc3a255ff5d5fe2f7	claude/p8-05b-email-auth	23	P8-05B2: simulated WeChat sign-in, account linking and auth upkeep
+77	True	5f1ebbffb980f5a3b0b348421b4d45d6548141a1	eb7e902f89bae78c9ed694a0113420557a15368b	main	17	Multi-AI handoff protocol v1 (Phase 1)
+74	True	3b6c5dc0299d33c6eb4e947c14f0651590c887de	11a16a2e13b6fdad8aa90aa0a28ed63b7a784d06	codex/p8-05a-secure-cloud-sessions	20	P8-05A2: cloud frontend session identity, CSRF and account-state isolation
+72	True	11a16a2e13b6fdad8aa90aa0a28ed63b7a784d06	a0742f03978f2a0513d23d905e3fe5ccd51147a4	codex/p8-04b1-owner-scoped-speaking	9	P8-05A: trusted cloud browser sessions and CSRF boundary
+70	True	a0742f03978f2a0513d23d905e3fe5ccd51147a4	fd139e9c32bdfbea535a9a8d28edca4c83ba4494	codex/p8-04a-topic-speaking-curriculum	11	P8-04B1: owner-scoped PostgreSQL Topic Mock attempts
+68	True	fd139e9c32bdfbea535a9a8d28edca4c83ba4494	66e668f1109f731c05d14c3dfd30d7094843a156	codex/p8-03b2-durable-ai-chunk-candidates	21	P8-04A: English/German topic speaking curriculum with safe mock practice
+61	True	192acd012e1f15e6bea3e3b9e60bca377c4a96bd	7205971b7dc26d56e0327d944ca05e0106e69c0f	codex/p8-02b1-owner-scoped-library	36	P8-03A: AI Chunk Organizer candidate review and SRS-preserving save
+60	True	7ca7c7eba2dd0d186fd6533a2a9d4d5dc0c89682	76bd3dab97c59180fb25673cbea844af2ef2de87	codex/dq-02-migration-automation-phase7a	20	DQ-02 Phase 7B: importer recovery (no READY, no cutover)
+55	True	059decce1176055f0f3b481a9757ef953676d3b8	94e34339c8561e6ab990d3ce11f2fa662e0d21dd	codex/phase8-cloud-foundation-design	25	P8-02A: server-owned identity boundary and tenant-isolation guards
+51	True	b7b690832d3b56de0d94f912e6b887c8f77b7255	76bd3dab97c59180fb25673cbea844af2ef2de87	codex/dq-02-migration-automation-phase7a	4	C-01: cloud CI foundation for DQ-02 Phase 7A (stacked draft)
+50	True	9e432339f96fecd80d9c7d3bcec2769dd4e173d3	76bd3dab97c59180fb25673cbea844af2ef2de87	codex/dq-02-migration-automation-phase7a	6	DQ-02 7A follow-up: split data quality from context sense selection
+49	True	76bd3dab97c59180fb25673cbea844af2ef2de87	234f0587b0f1321a7b8af636e259ebf2f017d3ad	main	33	DQ-02 Phase 7A: dictionary migration automation
