@@ -8,6 +8,9 @@ import {
 } from 'react'
 
 import { updateListeningProgress } from '../api/library'
+import { useAnalysis } from '../components/useAnalysis'
+import { AnalysisPanel, Translations } from '../components/AnalysisPanel'
+import { summary, verifiedLesson, isPreview } from '../types/analysis'
 import { candidateInput, listStudyCandidates, saveStudyItems } from '../api/studyBank'
 import { createListeningController, type ListeningControllerFactory, type ListeningMediaKind } from '../listening/createController'
 import type { MediaController } from '../listening/mediaController'
@@ -54,7 +57,11 @@ export default function ListeningWorkspace({
   controllerFactory = createListeningController,
   onShadowing,
 }: ListeningWorkspaceProps) {
-  const sentences = useMemo(() => practiceableSentences(item.lesson.sentences), [item.lesson.sentences])
+  const work = useAnalysis(item.lesson, item.id)
+  const lesson = work.lesson
+  const verified = verifiedLesson(lesson)
+  const other = lesson.source_language === 'de' ? 'en' : 'de'
+  const sentences = useMemo(() => practiceableSentences(lesson.sentences), [lesson.sentences])
   const restoredIndex = item.listening_progress.current_sentence_id === null
     ? 0
     : restoredPracticeIndex(
@@ -73,6 +80,8 @@ export default function ListeningWorkspace({
   const [sourceVisible, setSourceVisible] = useState(item.listening_progress.source_visible)
   const [translationVisible, setTranslationVisible] = useState(item.listening_progress.translation_visible)
   const [mode, setMode] = useState<ListeningMode>(item.listening_progress.mode)
+  const [parallel, setParallel] = useState(false)
+  const visible = { chinese: translationVisible, parallel }
   const [blindRevealed, setBlindRevealed] = useState(false)
   const [autoFollow, setAutoFollow] = useState(true)
   const [loop, setLoop] = useState<ListeningLoop>({ type: 'none' })
@@ -95,6 +104,7 @@ export default function ListeningWorkspace({
   const lastQueuedPosition = useRef(item.listening_progress.last_position_seconds)
   const writeTail = useRef<Promise<void>>(Promise.resolve())
   const currentSentence = sentences[currentIndex] ?? null
+  const dims = currentSentence && lesson.analysis?.[currentSentence.id]
   const lessonDuration = Math.max(0, ...sentences.map((sentence) => sentence.end))
   const openDictionary = useCallback((selection: DictionarySelection, anchor: HTMLButtonElement) => {
     setDictionarySelection({ selection, anchor })
@@ -201,7 +211,11 @@ export default function ListeningWorkspace({
       }
       setCurrentTime(time)
       const next = activeSentenceIndex(sentences, time, currentIndexRef.current)
-      if (next >= 0 && next !== currentIndexRef.current) setCurrentIndex(next)
+      if (next >= 0 && next !== currentIndexRef.current) {
+        setCurrentIndex(next)
+        setBlindRevealed(false)
+        setDictionarySelection(null)
+      }
       if (Math.abs(time - lastQueuedPosition.current) >= PERSIST_INTERVAL_SECONDS) persist()
     }, CLOCK_INTERVAL_MS)
     return () => window.clearInterval(timer)
@@ -210,12 +224,15 @@ export default function ListeningWorkspace({
   useEffect(() => {
     let active = true
     void listStudyCandidates(item.id, learnerId).then((values) => {
-      if (active) setCandidates(values)
+      if (active) {
+        setCandidates(values)
+        setCandidateError(null)
+      }
     }).catch(() => {
-      if (active) setCandidateError('Words & Chunks are temporarily unavailable. Listening still works.')
+      if (active && verified) setCandidateError('Words & Chunks are temporarily unavailable. Listening still works.')
     })
     return () => { active = false }
-  }, [item.id, learnerId])
+  }, [item.id, learnerId, lesson, verified])
 
   useEffect(() => {
     if (!autoFollow || !currentSentence) return
@@ -336,6 +353,7 @@ export default function ListeningWorkspace({
   }
 
   async function saveCandidate(candidate: StudyCandidate) {
+    if (!verified || candidate.already_saved || candidate.quality === 'rejected') return
     setSavingCandidate(candidate.candidate_id)
     setCandidateError(null)
     try {
@@ -359,11 +377,12 @@ export default function ListeningWorkspace({
         <button type="button" onClick={onBack} className="text-sm font-semibold text-[#176b5b]">Back to Listening</button>
         <p className="text-xs text-[#66726e]">Shortcuts: Space play/pause · ← / → five seconds</p>
       </div>
-      <h1 className="mt-4 text-3xl font-semibold">{item.lesson.title}</h1>
+      <h1 className="mt-4 text-3xl font-semibold">{hideText ? 'Blind listening' : lesson.title}</h1>
+      {!hideText && <p className="mt-2 text-sm text-[#536662]">{summary(lesson)}</p>}
       <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(360px,0.85fr)]">
         <section aria-label="Listening media and controls" className="min-w-0">
           <div className="aspect-video overflow-hidden bg-[#17211f] text-white">
-            <div ref={mediaHostRef} className="h-full w-full" />
+            <div ref={mediaHostRef} inert={hideText} aria-hidden={hideText} className={hideText ? 'invisible h-full w-full' : 'h-full w-full'} />
             {mediaKind !== 'youtube' && <div className="-mt-[56.25%] flex aspect-video items-center justify-center px-8 text-center"><p>{mediaKind === 'audio' ? 'Saved audio player' : 'Transcript-only practice'}</p></div>}
           </div>
           {mediaLoading && <p role="status" className="mt-3">Preparing media player…</p>}
@@ -389,12 +408,17 @@ export default function ListeningWorkspace({
             {loopError && <p role="alert" className="mt-2 text-sm text-[#8f1d14]">{loopError}</p>}
           </div>
 
-          <div className="mt-5 border-y border-[#ccd6d1] bg-white p-5">
+          <div className="mt-5 wrap-anywhere border-y border-[#ccd6d1] bg-white p-5">
             <p className="text-xs font-semibold tracking-wider text-[#66726e]">CURRENT SENTENCE {String(currentIndex + 1).padStart(2, '0')} / {String(sentences.length).padStart(2, '0')}</p>
             {currentSentence ? <>
               <p className={`mt-3 text-xl font-medium ${hideText || !sourceVisible ? 'select-none text-transparent [text-shadow:0_0_10px_#80908a]' : ''}`}>{hideText || !sourceVisible ? 'Source text hidden' : <ClickableText text={currentSentence.text} sentence={currentSentence.text} language={item.lesson.source_language} libraryItemId={item.id} sentenceId={currentSentence.id} learnerId={learnerId} onLookup={openDictionary} />}</p>
-              <p className={`mt-2 ${hideText || !translationVisible ? 'select-none text-transparent [text-shadow:0_0_10px_#80908a]' : 'text-[#596560]'}`}>{hideText || !translationVisible ? 'Translation hidden' : currentSentence.translation}</p>
-              {mode === 'blind' && <button type="button" onClick={() => setBlindRevealed((value) => !value)} className="mt-3 text-sm font-semibold text-[#176b5b]">{blindRevealed ? 'Hide again' : 'Reveal text'}</button>}
+              {hideText || (!translationVisible && !parallel) ? <p>Translation hidden</p> :
+                <Translations d={dims} other={other} visible={visible} legacy={currentSentence.translation} />}
+              {!hideText && dims && <AnalysisPanel d={dims} id={currentSentence.id} other={other}
+                text={lesson.sentences.find(s => s.id === currentSentence.id)?.text ?? currentSentence.text}
+                showEvidence={sourceVisible} retry={isPreview(lesson) ? undefined : work} />}
+              {!hideText && work.error && <p role="alert">{work.error}</p>}
+              {mode === 'blind' && <button type="button" onClick={() => { setDictionarySelection(null); setBlindRevealed((value) => !value) }} className="mt-3 text-sm font-semibold text-[#176b5b]">{blindRevealed ? 'Hide again' : 'Reveal text'}</button>}
               {onShadowing && <button type="button" onClick={() => onShadowing(currentSentence.id)} className="mt-3 ml-3 text-sm font-semibold text-[#176b5b]">Practice Sync Shadowing</button>}
             </> : <p className="mt-3">This Lesson has no transcript sentences.</p>}
           </div>
@@ -404,7 +428,8 @@ export default function ListeningWorkspace({
           <div className="mt-5 flex flex-wrap gap-2" aria-label="Listening mode">
             {(['listen', 'blind', 'dictation'] as const).map((value) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => changeMode(value)} className="h-10 border border-[#176b5b] px-4 aria-pressed:bg-[#176b5b] aria-pressed:text-white">{value[0].toUpperCase() + value.slice(1)}</button>)}
             <button type="button" aria-pressed={sourceVisible} onClick={() => { const next = !sourceVisible; setSourceVisible(next); if (!next) setDictionarySelection(null); persist(true, { source_visible: next }) }} className="h-10 border border-[#aebcb6] px-4">Show source</button>
-            <button type="button" aria-pressed={translationVisible} onClick={() => { const next = !translationVisible; setTranslationVisible(next); persist(true, { translation_visible: next }) }} className="h-10 border border-[#aebcb6] px-4">Show translation</button>
+            <button type="button" aria-pressed={translationVisible} onClick={() => { const next = !translationVisible; setTranslationVisible(next); persist(true, { translation_visible: next }) }} className="h-10 border border-[#aebcb6] px-4" title="中文译文">Show translation <span aria-hidden="true">· 中文</span></button>
+            <button type="button" aria-pressed={parallel} onClick={() => setParallel(!parallel)} className="h-10 border border-[#aebcb6] px-4">Show {other === 'de' ? 'German' : 'English'}</button>
           </div>
 
           {mode === 'dictation' && currentSentence && <form className="mt-5 border-y border-[#ccd6d1] bg-white p-5" onSubmit={checkDictation}>
@@ -414,15 +439,16 @@ export default function ListeningWorkspace({
             {dictationResult && <div aria-live="polite" className="mt-4"><p className="font-semibold">Accuracy {dictationResult.accuracy}%</p><div aria-label="Target word comparison" className="mt-2 flex flex-wrap gap-1">{dictationResult.targetWords.map((word, index) => <span key={`${word.value}-${index}`} className={word.status === 'correct' ? 'bg-[#e2eee9] px-1' : 'bg-[#fbe7e5] px-1 line-through'}>{word.value}</span>)}</div></div>}
           </form>}
 
-          <section aria-labelledby="sentence-study-title" className="mt-5 border-y border-[#ccd6d1] bg-white p-5">
+          {!hideText && <section aria-labelledby="sentence-study-title" className="mt-5 border-y border-[#ccd6d1] bg-white p-5">
             <h2 id="sentence-study-title" className="text-lg font-semibold">Words & Chunks</h2>
+            <p className="mt-2 text-sm">{verified ? '核对原句和含义后，点击 Save 确认加入 Study Bank。' : '仅经验证的真实分析可加入 Study Bank。'}</p>
             {candidateError && <p role="alert" className="mt-3 text-sm text-[#8f1d14]">{candidateError}</p>}
             {!candidateError && sentenceCandidates.length === 0 && <p className="mt-3 text-sm text-[#66726e]">No recommended or review candidates for this sentence.</p>}
             {(['word', 'chunk'] as const).map((kind) => {
               const values = sentenceCandidates.filter((candidate) => candidate.kind === kind)
-              return values.length > 0 && <div key={kind} className="mt-4"><h3 className="text-sm font-semibold">{kind === 'word' ? 'Words' : 'Chunks'}</h3><ul className="mt-2 space-y-2">{values.map((candidate) => <li key={candidate.candidate_id} className="flex items-center justify-between gap-3 border-t border-[#dfe7e3] pt-2"><span><strong>{candidate.text}</strong> · {candidate.meaning || 'Meaning unavailable'} <small>({candidate.quality})</small></span>{candidate.already_saved ? <span className="text-sm text-[#176b5b]">Saved</span> : <button type="button" disabled={savingCandidate === candidate.candidate_id} onClick={() => void saveCandidate(candidate)} className="h-8 border border-[#176b5b] px-3">Save</button>}</li>)}</ul></div>
+              return values.length > 0 && <div key={kind} className="mt-4"><h3 className="text-sm font-semibold">{kind === 'word' ? 'Words' : 'Chunks'}</h3><ul className="mt-2 space-y-2">{values.map((candidate) => <li key={candidate.candidate_id} className="flex items-center justify-between gap-3 border-t border-[#dfe7e3] pt-2"><span className="min-w-0 wrap-anywhere"><strong>{candidate.text}</strong> · {candidate.meaning || 'Meaning unavailable'} <small>({candidate.quality})</small></span>{candidate.already_saved ? <span className="shrink-0 text-sm text-[#176b5b]">Saved</span> : <button type="button" disabled={!verified || savingCandidate !== null} onClick={() => void saveCandidate(candidate)} className="h-8 shrink-0 border border-[#176b5b] px-3">Save</button>}</li>)}</ul></div>
             })}
-          </section>
+          </section>}
         </section>
 
         <section aria-labelledby="synchronized-transcript-title" className="min-w-0">
@@ -430,13 +456,15 @@ export default function ListeningWorkspace({
             <h2 id="synchronized-transcript-title" className="text-xl font-semibold">Synchronized transcript</h2>
             <button type="button" aria-pressed={autoFollow} onClick={() => setAutoFollow((value) => !value)} className="h-9 border border-[#aebcb6] px-3">Auto-follow {autoFollow ? 'ON' : 'OFF'}</button>
           </div>
-          <ol className="mt-4 max-h-[75vh] space-y-2 overflow-y-auto pr-2">
+          <ol className="mt-4 max-h-[75vh] space-y-2 overflow-y-auto pr-2 wrap-anywhere">
             {sentences.map((sentence, index) => {
               const active = index === currentIndex
+              const hidden = mode === 'blind' && (!blindRevealed || !active)
               return <li ref={(element) => { if (element) transcriptRows.current.set(sentence.id, element); else transcriptRows.current.delete(sentence.id) }} key={sentence.id} aria-current={active ? 'true' : undefined} className="w-full border-l-4 border-transparent bg-white p-4 text-left aria-[current=true]:border-[#176b5b] aria-[current=true]:bg-[#e8f1ed]">
-                <button type="button" aria-label={`Seek to ${sentence.text}`} onClick={() => selectSentence(index)} className="block text-xs tabular-nums text-[#66726e] hover:underline focus-visible:outline-2 focus-visible:outline-[#176b5b]">{formatTime(sentence.start)}</button>
-                <span className={`mt-1 block font-medium ${hideText || !sourceVisible ? 'select-none text-transparent [text-shadow:0_0_8px_#80908a]' : ''}`}>{hideText || !sourceVisible ? 'Source text hidden' : <ClickableText text={sentence.text} sentence={sentence.text} language={item.lesson.source_language} libraryItemId={item.id} sentenceId={sentence.id} learnerId={learnerId} onLookup={openDictionary} />}</span>
-                <span className={`mt-1 block text-sm ${hideText || !translationVisible ? 'select-none text-transparent [text-shadow:0_0_8px_#80908a]' : 'text-[#596560]'}`}>{hideText || !translationVisible ? 'Translation hidden' : sentence.translation}</span>
+                <button type="button" aria-label={hidden || !sourceVisible ? `Seek to sentence ${index + 1}` : `Seek to ${sentence.text}`} onClick={() => selectSentence(index)} className="block text-xs tabular-nums text-[#66726e] hover:underline focus-visible:outline-2 focus-visible:outline-[#176b5b]">{formatTime(sentence.start)}</button>
+                <span className={`mt-1 block font-medium ${hidden || !sourceVisible ? 'select-none text-transparent [text-shadow:0_0_8px_#80908a]' : ''}`}>{hidden || !sourceVisible ? 'Source text hidden' : <ClickableText text={sentence.text} sentence={sentence.text} language={item.lesson.source_language} libraryItemId={item.id} sentenceId={sentence.id} learnerId={learnerId} onLookup={openDictionary} />}</span>
+                {hidden || (!translationVisible && !parallel) ? <span className="block text-sm">Translation hidden</span> :
+                  <Translations d={lesson.analysis?.[sentence.id]} other={other} visible={visible} legacy={sentence.translation} />}
               </li>
             })}
           </ol>

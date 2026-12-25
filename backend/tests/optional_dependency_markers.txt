@@ -1,0 +1,22 @@
+# V2-R1: the exact tests that carry the `local_ai` or `providers` marker.
+# The CORE-only job deselects these and nothing else; audit_core_selection.py
+# and tests/test_runtime_imports.py fail on any drift from this list. Adding a
+# marker is a reviewed change: the test must genuinely fail in a venv built
+# from requirements-core.txt + requirements-dev.txt only because the package
+# is missing. Node IDs are relative to backend/ (the pytest rootdir).
+tests/test_extractor.py::test_ambiguous_caption_revision_uses_existing_local_whisper_fallback
+tests/test_extractor.py::test_extract_media_cleans_downloaded_subtitles
+tests/test_extractor.py::test_extract_media_cleans_downloaded_subtitles_after_parse_failure
+tests/test_extractor.py::test_genuine_media_failure_surfaces_and_cleans_all_job_files
+tests/test_extractor.py::test_subtitle_download_error_continues_to_media_and_whisper
+tests/test_extractor.py::test_whisper_failure_removes_downloaded_media_and_partial_subtitles
+tests/test_lesson_routes.py::test_lesson_from_url_returns_controlled_error_for_media_failure
+tests/test_resource_limits.py::test_f10_asr_slot_released_after_transcode_failures[failure0]
+tests/test_resource_limits.py::test_f10_asr_slot_released_after_transcode_failures[failure1]
+tests/test_resource_limits.py::test_transcribe_failures_do_not_leak_paths_or_exception_text[cloud]
+tests/test_resource_limits.py::test_transcribe_failures_do_not_leak_paths_or_exception_text[personal]
+tests/test_subtitle_enrichment.py::test_download_errors_are_classified_without_leaking_details[HTTP Error 429: Too Many Requests-rate_limited]
+tests/test_subtitle_enrichment.py::test_download_errors_are_classified_without_leaking_details[subtitle download failed: internal detail-failed]
+tests/test_sync_shadowing.py::test_language_models_are_lazily_initialized_once_and_failures_can_retry
+tests/test_sync_shadowing.py::test_shadowing_asr_uses_accuracy_config_without_target_text_bias[de-small]
+tests/test_sync_shadowing.py::test_shadowing_asr_uses_accuracy_config_without_target_text_bias[en-small.en]

@@ -45,3 +45,10 @@ Use a fresh clone or worktree, never the checkout that holds your real personal 
   overflow / scroll containers / touch targets / popover placement on the main learning
   pages at 320–1440px and prints `[t5-audit] <json>` lines to the job log. It fails only if
   a page cannot be opened. Findings: `docs/frontend-reliability/T5-RESPONSIVE-AUDIT.md`.
+- `responsive-layout.spec.ts` (T7) is the **hard-assertion** counterpart: T5 findings F1
+  (Speaking), F2 (Shadowing), F3 (Listening), F5 (Today) and F4 (dictionary popover inside
+  `visualViewport` with long tokens) at 320–1440px and on Pixel 7 / iPhone 15, with plain
+  and long-token lessons. It also fails on inner horizontal scrollers, on `overflow-x`
+  clipping of the page containers (no masking with `overflow: hidden`), and on short
+  controls broken one letter per line. Shared seed data lives in `t5-fixtures.ts`.
+  Report: `docs/frontend-reliability/T7-RESPONSIVE-REMEDIATION.md`.

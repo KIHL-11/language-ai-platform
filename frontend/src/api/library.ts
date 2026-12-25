@@ -1,5 +1,6 @@
 import { apiFetch } from '../auth/client'
 import { API_BASE_URL } from './apiBase'
+import { canSaveLesson } from '../types/analysis'
 import { createPersonalSession } from '../session/personalSession'
 import type { Lesson, TrainingStage } from '../types/lesson'
 import type {
@@ -100,6 +101,7 @@ function isItem(value: unknown): value is LibraryItem {
   }
   try {
     const session = createPersonalSession(value.lesson as unknown as Lesson)
+    if (value.lesson.analysis && !session.lesson.analysis) return false
     const progress = value.progress
     return progress.training_order.length === session.lesson.training_order.length &&
       progress.training_order.every((stage, index) => stage === session.lesson.training_order[index]) &&
@@ -147,15 +149,19 @@ async function jsonResponse(response: Response, action: string): Promise<unknown
   }
 }
 
+export class LibraryConflictError extends Error {}
+
 export async function saveLibraryItem(
   lesson: Lesson,
   progress?: LibraryProgress,
 ): Promise<LibraryItem> {
+  if (!canSaveLesson(lesson)) throw new Error('Review the analysis before saving.')
   const response = await apiFetch(`${API_BASE_URL}/api/library/items`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ lesson, ...(progress ? { progress } : {}) }),
   })
+  if (response.status === 409) throw new LibraryConflictError('My Library 已有同源课程，已保留原记录。请从 My Library 打开。')
   const value = await jsonResponse(response, 'Saving Lesson to My Library failed')
   if (!isItem(value)) throw new Error('Saving Lesson returned an unexpected response.')
   return value

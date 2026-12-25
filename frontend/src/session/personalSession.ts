@@ -16,6 +16,7 @@ const MAX_SENTENCES = 2_000
 export interface PersonalSession {
   version: typeof PERSONAL_SESSION_VERSION
   lesson: Lesson
+  libraryItemId?: string
   isTraining: boolean
   lessonMemoryImported: boolean
   trainingState: TrainingSessionState
@@ -133,6 +134,25 @@ function parseEnabled(value: unknown): { enabled: boolean } | null {
   return { enabled: value.enabled }
 }
 
+function isAnalysis(value: unknown, sentences: LessonSentence[], source: string): value is NonNullable<Lesson['analysis']> {
+  if (!isRecord(value)) return false
+  if (Object.keys(value).length !== sentences.length || !sentences.every(s => value[s.id])) return false
+  return Object.values(value).every(d => {
+    if (!isRecord(d) || !isRecord(d.translations) || !d.translations['zh-CN']
+      || Object.keys(d.translations).length !== 2 || !d.translations[source === 'de' ? 'en' : 'de']) return false
+    return [d.chunks, d.grammar, d.keywords, ...Object.values(d.translations)].every(v =>
+      isRecord(v) && isRecord(v.meta) && typeof v.status === 'string'
+      && ['mock', 'pending', 'failed', 'unconfigured', 'real_success'].includes(v.status)
+      && stringValue(v.meta.request_id) !== null
+      && (v.failure_reason == null || typeof v.failure_reason === 'string')
+      && (v.meta.retry_after_sec == null || Number.isInteger(v.meta.retry_after_sec))
+      && (v.data == null || typeof v.data === 'string' || (Array.isArray(v.data) && v.data.every(isRecord)))
+      && (v.status !== 'real_success' || (v.data != null && !!stringValue(v.meta.model) &&
+          !!stringValue(v.meta.provider) && !String(v.meta.provider).toLowerCase().startsWith('mock')
+          && !!stringValue(v.meta.analyzed_at))))
+  })
+}
+
 function parseLesson(value: unknown): Lesson | null {
   if (!isRecord(value) || !isRecord(value.training_plan) || !isRecord(value.ai)) return null
   const id = stringValue(value.id)
@@ -192,6 +212,7 @@ function parseLesson(value: unknown): Lesson | null {
       live_dialogue: liveDialogue,
     },
     training_order: trainingOrder,
+    ...(isAnalysis(value.analysis, sentences, value.source_language) ? { analysis: value.analysis } : {}),
     ai: { provider, status: value.ai.status },
   }
 }
@@ -247,6 +268,8 @@ function parseSession(value: unknown): PersonalSession | null {
   return {
     version: PERSONAL_SESSION_VERSION,
     lesson,
+    ...(typeof value.libraryItemId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value.libraryItemId)
+      ? { libraryItemId: value.libraryItemId } : {}),
     isTraining: value.isTraining,
     lessonMemoryImported: value.lessonMemoryImported,
     trainingState,

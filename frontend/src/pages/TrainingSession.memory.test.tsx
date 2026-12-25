@@ -73,7 +73,7 @@ function oldChunk(): ChunkMemory {
   }
 }
 
-function memoryClient(chunks: ChunkMemory[] = []): ChunkMemoryClient {
+function memoryClient(chunks: ChunkMemory[] = []): ChunkMemoryClient & { importLessonChunks: ReturnType<typeof vi.fn> } {
   return {
     importLessonChunks: vi.fn().mockResolvedValue({ added: 1, total: 1 }),
     fetchActiveRecallChunks: vi.fn().mockResolvedValue(chunks),

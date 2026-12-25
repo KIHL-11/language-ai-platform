@@ -186,3 +186,27 @@ def test_minimum_privilege_authentication_role(sessions):
 @pytest.mark.parametrize('origin',['http://learn.example','https://learn.example/','https://user@learn.example','https://learn.example/path','null'])
 def test_invalid_policy(origin):
     with pytest.raises(ValueError): SessionPolicy(origin)
+
+
+def test_ai_byok_is_bound_to_browser_session_and_csrf(sessions, monkeypatch):
+    from services.ai import connections as ai
+
+    repo, *_ = sessions
+    first, token = browser(repo, OWNER_A)
+    second, _ = browser(repo, OWNER_A)
+    other, _ = browser(repo, OWNER_B)
+    monkeypatch.setenv("AI_ALLOW_EXTERNAL", "1")
+    body = {"action": "connect", "provider": "openrouter", "key": "synthetic-browser-only",
+            "free_only": True, "consent": True}
+    path = "/api/v2/ai/connection"
+    assert first.post(path, json=body, headers={"Origin": "https://learn.example"}).status_code == 403
+    response = first.post(path, json=body, headers=headers(token))
+    assert response.status_code == 200 and response.json()["providers"] == ["openrouter"]
+    assert body["key"] not in response.text
+    for isolated in (second, other):
+        assert not isolated.get("/api/v2/ai/capabilities").json()["enabled"]
+    principal = repo.verify(token)
+    session = ai.Session("cloud:" + principal.user_id, principal.session_id)
+    assert ai.current(session)
+    assert first.post("/api/account/logout", headers=headers(token)).status_code == 204
+    assert not ai.current(session)

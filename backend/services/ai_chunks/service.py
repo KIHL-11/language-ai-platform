@@ -11,7 +11,6 @@ from pydantic import ValidationError
 
 from services.ai_chunks.adapter import (
     ChunkModelAdapter,
-    DeterministicMockChunkAdapter,
     ProposedChunk,
     SourceSegment,
     normalize_phrase,
@@ -50,6 +49,11 @@ class AiChunkProviderError(RuntimeError):
     pass
 
 
+def configured_adapter() -> ChunkModelAdapter | None:
+    # P0-C will resolve an owner-bound provider. No demo writer on this path.
+    return None
+
+
 class AiChunkOrganizerService:
     def __init__(
         self,
@@ -64,7 +68,7 @@ class AiChunkOrganizerService:
     ):
         self.library = library
         self.study_bank = study_bank
-        self.adapter = adapter or DeterministicMockChunkAdapter()
+        self.adapter = adapter or configured_adapter()
         self.store = store or InMemoryAiChunkStore()
         self.clock = clock
         self.id_factory = id_factory
@@ -72,6 +76,8 @@ class AiChunkOrganizerService:
         self._decision_lock = threading.RLock()
 
     def suggest(self, owner: str, request: ChunkSuggestionRequest) -> AiChunkBatch:
+        if self.adapter is None:
+            raise AiChunkProviderError("no_provider_configured")
         fingerprint = self.store.fingerprint(request.model_dump(mode="json", exclude={"idempotency_key"}))
         existing = self.store.get_request(owner, request.idempotency_key, fingerprint)
         if existing is not None:
@@ -175,6 +181,11 @@ class AiChunkOrganizerService:
             )
 
     def _apply_decision(self, owner, candidate, request):
+        if request.action != "reject" and (self.adapter is None or
+                candidate.proposal_model != self.adapter.model_id or
+                "mock_adapter" in candidate.quality_flags or
+                candidate.proposal_model.casefold().startswith("mock")):
+            raise AiChunkValidationError("Unverified candidate source")
         if request.action == "reject":
             return candidate.model_copy(update={"state": "rejected", "version": candidate.version + 1}), None, False, []
         edit = request.edit
@@ -368,7 +379,7 @@ class CloudAiChunkOrganizerService(AiChunkOrganizerService):
         super().__init__(
             library,
             study_bank,
-            adapter=adapter or DeterministicMockChunkAdapter(),
+            adapter=adapter,
             store=candidates,
             clock=clock,
             id_factory=id_factory,
@@ -377,6 +388,8 @@ class CloudAiChunkOrganizerService(AiChunkOrganizerService):
         self.candidates = candidates
 
     def suggest(self, owner: str, request: ChunkSuggestionRequest) -> AiChunkBatch:
+        if self.adapter is None:
+            raise AiChunkProviderError("no_provider_configured")
         fingerprint = self.candidates.fingerprint(
             request.model_dump(mode="json", exclude={"idempotency_key", "user_id"})
         )
@@ -576,6 +589,11 @@ class CloudAiChunkOrganizerService(AiChunkOrganizerService):
             raise AiChunkProviderError("Chunk provider is unavailable") from exc
 
     def _prepare_decision(self, owner, candidate, request) -> PreparedDecision:
+        if request.action != "reject" and (self.adapter is None or
+                candidate.proposal_model != self.adapter.model_id or
+                "mock_adapter" in candidate.quality_flags or
+                candidate.proposal_model.casefold().startswith("mock")):
+            raise AiChunkValidationError("Unverified candidate source")
         if request.action == "reject":
             return PreparedDecision(
                 candidate=candidate.model_copy(

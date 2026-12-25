@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
+from analysis_fixtures import trusted_snapshot
 from services.api import chunk_api, library_api, study_bank_api
 from services.library.store import LearningLibraryStore
 from services.retrieval.chunk_memory import ChunkMemoryService
@@ -371,16 +372,18 @@ def api_stores(tmp_path, monkeypatch):
     monkeypatch.setattr(study_bank_api, "study_bank_store", study)
     monkeypatch.setattr(library_api, "library_store", lessons)
     monkeypatch.setattr(chunk_api, "chunk_memory_service", memory)
+    lessons.save_item(Lesson.model_validate(trusted_snapshot(lesson())))
     return study, lessons, memory
 
 
 def input_payload(kind="word", **updates):
-    return study_input(kind, **updates).model_dump(mode="json")
+    item_id = library_api.library_store.list_summaries()[0].id
+    return study_input(kind, provenance=[provenance(library_item_id=item_id)], **updates).model_dump(mode="json")
 
 
 def test_candidate_and_crud_api_bulk_is_idempotent(api_stores):
     study, lessons, _ = api_stores
-    library_item = lessons.save_item(lesson())
+    library_item = lessons.get_item(lessons.list_summaries()[0].id)
     candidate_response = client.get(
         f"/api/library/items/{library_item.id}/study-candidates",
         params={"user_id": "learner-one"},
@@ -519,7 +522,7 @@ def test_deleting_study_item_preserves_chunk_practice_history(api_stores):
 
 def test_candidate_endpoint_makes_no_network_call(api_stores, monkeypatch):
     _, lessons, _ = api_stores
-    library_item = lessons.save_item(lesson())
+    library_item = lessons.get_item(lessons.list_summaries()[0].id)
     monkeypatch.setattr(
         "socket.create_connection",
         lambda *args, **kwargs: pytest.fail("network access attempted"),

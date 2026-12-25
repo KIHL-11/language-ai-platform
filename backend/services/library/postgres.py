@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 
 from services.library.owner_repository import OwnerScopedAudio
 from services.library.store import (
+    LibraryConflictError,
     LibraryStoreError,
     default_progress,
     source_key_for_lesson,
@@ -27,7 +28,7 @@ from services.library.store import (
     validated_listening_progress,
     validated_progress,
 )
-from services.schemas.lesson import Lesson
+from services.schemas.lesson import Lesson, LessonSubmission
 from services.schemas.library import (
     LibraryItem,
     LibraryItemSummary,
@@ -261,6 +262,8 @@ class PostgresOwnerScopedLibraryRepository:
                         lesson_json = EXCLUDED.lesson_json,
                         progress_json = EXCLUDED.progress_json,
                         revision = cloud_library_items.revision + 1
+                    WHERE ((EXCLUDED.lesson_json #>> '{ai,provider}') IS DISTINCT FROM 'none' AND %s)
+                       OR cloud_library_items.lesson_json = EXCLUDED.lesson_json
                     RETURNING item_id
                     """,
                     (
@@ -273,8 +276,11 @@ class PostgresOwnerScopedLibraryRepository:
                         Jsonb(progress.model_dump(mode="json")),
                         Jsonb(ListeningProgress().model_dump(mode="json")),
                         Jsonb(ShadowingProgress().model_dump(mode="json")),
+                        not isinstance(lesson, LessonSubmission),
                     ),
                 ).fetchone()
+                if row is None:
+                    raise LibraryConflictError("Import would replace an existing lesson")
                 stored_id = str(row["item_id"])
                 result = connection.execute(
                     self._item_select(

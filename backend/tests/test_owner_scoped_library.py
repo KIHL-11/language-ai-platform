@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
+from analysis_fixtures import trusted_snapshot
 from services.api import library_api
 from services.auth.identity import (
     AuthenticatedPrincipal,
@@ -151,7 +152,7 @@ def _create_via_api(owner_user_id: str, repository, value: Lesson | None = None)
     with _as_owner(owner_user_id, repository):
         response = client.post(
             "/api/library/items",
-            json={"lesson": (value or lesson()).model_dump(mode="json")},
+            json={"lesson": trusted_snapshot(value or lesson(), f"cloud:{owner_user_id}")},
         )
     assert response.status_code == 200, response.text
     return response.json()
@@ -219,6 +220,16 @@ def test_real_postgres_adapter_scopes_uniqueness_and_crud_by_owner(
         postgres_repository.delete_for_owner(OWNER_B, first.id)
 
     assert postgres_repository.get_for_owner(OWNER_A, first.id).lesson.title == "Regenerated"
+
+
+def test_transcript_cannot_replace_historical_analysis(postgres_repository):
+    original = postgres_repository.create_for_owner(OWNER_A, lesson())
+    bare = lesson(id="new", ai={"provider": "none", "status": "failed"},
+                  sentences=[{"id": 1, "text": "Replacement."}])
+    with _as_owner(OWNER_A, postgres_repository):
+        response = client.post("/api/library/items", json={"lesson": bare.model_dump(mode="json")})
+    assert response.status_code == 409
+    assert postgres_repository.get_for_owner(OWNER_A, original.id) == original
 
 
 def test_concurrent_upserts_keep_one_item_per_owner(postgres_repository):
@@ -552,7 +563,7 @@ def test_unprovisioned_principal_fails_closed(postgres_repository):
         listed = client.get("/api/library/items")
         response = client.post(
             "/api/library/items",
-            json={"lesson": lesson().model_dump(mode="json")},
+            json={"lesson": trusted_snapshot(lesson(), f"cloud:{MISSING_OWNER}")},
         )
 
     assert listed.status_code == 503

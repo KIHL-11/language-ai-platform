@@ -158,6 +158,8 @@ def rotate_session(request:Request,response:Response,identity:IdentityDependency
     try: token=repository.rotate(request.cookies.get(COOKIE_NAME,''))
     except InvalidAuthentication as exc: raise HTTPException(status_code=401,detail='Invalid session') from exc
     except SessionUnavailable as exc: raise HTTPException(status_code=503,detail='Session unavailable') from exc
+    from services.ai.connections import disconnect, session_for
+    disconnect(session_for(identity))
     _cookie(response,token)
     return {'csrf_token':csrf_token(token)}
 
@@ -165,6 +167,8 @@ def rotate_session(request:Request,response:Response,identity:IdentityDependency
 @router.post('/account/logout',status_code=204)
 def logout(request:Request,identity:IdentityDependency):
     repository=_repository(request)
+    from services.ai.connections import disconnect, session_for
+    disconnect(session_for(identity))
     try: repository.revoke(request.cookies.get(COOKIE_NAME,''))
     except InvalidAuthentication as exc: raise HTTPException(status_code=401,detail='Invalid session') from exc
     except SessionUnavailable as exc: raise HTTPException(status_code=503,detail='Session unavailable') from exc
@@ -235,6 +239,8 @@ def verify_email_login(request:Request,response:Response,body:EmailVerifyRequest
 @router.post('/account/sessions/revoke-all',status_code=204)
 def revoke_all_sessions(request:Request,identity:IdentityDependency):
     repository=_repository(request)
+    from services.ai.connections import disconnect, session_for
+    disconnect(session_for(identity), everywhere=True)
     try: repository.revoke_all(identity.authenticated_user_id)
     except SessionUnavailable as exc: raise HTTPException(status_code=503,detail='Session unavailable') from exc
     response=Response(status_code=204)

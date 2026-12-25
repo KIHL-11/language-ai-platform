@@ -6,24 +6,27 @@ r"""
 """
 import asyncio
 import base64
+import logging
 import math
 import os
 import re
 import subprocess
 import tempfile
 import threading
+import wave
 from pathlib import Path
 from typing import Optional
 
-import edge_tts
-from aiohttp import ClientError, ClientResponseError
-from edge_tts.exceptions import EdgeTTSException, NoAudioReceived, WebSocketError
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from services.media import extractor as media_extractor
 from services.media.extractor import extract_media
+from services.runtime import capabilities
+from services.runtime.optional import OptionalDependencyMissing, require
+from services.tts import edge as edge_tts_provider
 from services.schemas.lesson import SourceLanguage
 from services.auth.identity import (
     DeploymentMode,
@@ -32,12 +35,48 @@ from services.auth.identity import (
     ProviderAccessDependency,
     deployment_mode,
 )
+from fastapi import Query
+from pydantic import Field
+from services import limits as resource_limits
+from services.document_worker import run_extraction as run_document_extraction
 
 BASE = Path(__file__).parent
 MEDIA = BASE / "media"
 FRONTEND_DIST = BASE.parent / "frontend" / "dist"
 MEDIA.mkdir(exist_ok=True)
 app = FastAPI(title="英语听说训练器")
+
+
+def __getattr__(name: str):
+    # The edge-tts / aiohttp exception types used to be imported here at the top;
+    # keep `app.NoAudioReceived` etc. working without importing those packages.
+    if name in edge_tts_provider.EXCEPTION_NAMES:
+        return getattr(edge_tts_provider, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+@app.exception_handler(OptionalDependencyMissing)
+async def optional_dependency_missing(_request: Request, exc: OptionalDependencyMissing):
+    """A CORE-only install lacks this feature's package: stable 503, no stack trace."""
+    return JSONResponse(status_code=503, content={"detail": exc.detail()})
+
+
+RESOURCE_LIMITS = resource_limits.load_resource_limits()  # invalid env -> fail fast
+ASR_SLOT = resource_limits.ConcurrencySlot(RESOURCE_LIMITS.asr_concurrency)
+EXTRACT_DOC_SLOT = resource_limits.ConcurrencySlot(RESOURCE_LIMITS.extract_doc_concurrency)
+TTS_CLOUD_LIMITER = resource_limits.SlidingWindowLimiter(RESOURCE_LIMITS.tts_cloud_requests_per_minute)
+log = logging.getLogger(__name__)
+from services.api.library_api import MAX_SHADOWING_UPLOAD_BYTES
+_MULTIPART = resource_limits.MULTIPART_OVERHEAD_BYTES
+app.add_middleware(resource_limits.BodySizeLimitMiddleware, caps={
+    "/api/transcribe": RESOURCE_LIMITS.transcribe_max_bytes + _MULTIPART,
+    "/api/assess": RESOURCE_LIMITS.transcribe_max_bytes + _MULTIPART,
+    "/api/extract-doc": RESOURCE_LIMITS.extract_doc_max_bytes + _MULTIPART,
+    "/api/tts": resource_limits.JSON_BODY_MAX_BYTES,
+    "/api/segment": resource_limits.JSON_BODY_MAX_BYTES,
+}, patterns=[
+    (r"/api/library/items/[^/]+/shadowing/attempt", MAX_SHADOWING_UPLOAD_BYTES + _MULTIPART),
+], default_cap=RESOURCE_LIMITS.api_body_max_bytes)  # every other /api/* body
 from services.auth.browser import BrowserSessionBoundary, router as account_router
 app.include_router(account_router,prefix='/api')
 app.add_middleware(
@@ -142,7 +181,7 @@ VOICE_LIST = {
 }
 
 class TTSReq(BaseModel):
-    text: str
+    text: str = Field(max_length=RESOURCE_LIMITS.tts_max_chars)
     accent: str = "en-US"        # en-US / en-GB
     gender: str = "female"        # female / male（无指定 voice 时的兜底）
     voice: Optional[str] = None   # 指定具体嗓音，优先于 accent/gender
@@ -164,21 +203,17 @@ def rate_to_str(rate: float) -> str:
     return f"{pct:+d}%"
 
 async def synth(text: str, voice: str, rate: float):
-    """合成音频，同时收集每个词的时间点（WordBoundary）。"""
-    communicate = edge_tts.Communicate(text, voice, rate=rate_to_str(rate), boundary="WordBoundary")
-    audio = bytearray()
-    marks = []
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio.extend(chunk["data"])
-        elif chunk["type"] == "WordBoundary":
-            # offset / duration 单位是 100 纳秒（tick），换算成秒
-            marks.append({
-                "t": chunk["offset"] / 1e7,
-                "d": chunk["duration"] / 1e7,
-                "w": chunk["text"],
-            })
-    return bytes(audio), marks
+    """合成音频，同时收集每个词的时间点（WordBoundary）。edge-tts 在这里才导入。"""
+    return await edge_tts_provider.synthesize(text, voice, rate_to_str(rate))
+
+_edge_synth = synth
+
+
+def _tts_dependency_missing() -> bool:
+    # The built-in Edge provider needs edge-tts. Checked before the cloud limiter so
+    # a CORE-only install answers 503 without spending the caller's TTS quota.
+    # (A replaced `synth` is a different provider and brings its own dependencies.)
+    return synth is _edge_synth and capabilities.missing_dependency(edge_tts_provider.CAPABILITY) is not None
 
 _cache: dict = {}   # (text, voice, rate) -> (audio, marks)，避免重复合成
 
@@ -193,6 +228,14 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
     if key in _cache:
         audio, marks = _cache[key]
     else:
+        if _tts_dependency_missing():
+            raise OptionalDependencyMissing(edge_tts_provider.CAPABILITY, "edge_tts")
+        if _identity.mode is DeploymentMode.CLOUD:  # cache hits cost no upstream call
+            retry_after = TTS_CLOUD_LIMITER.check(_identity.authenticated_user_id or "")
+            if retry_after is not None:
+                raise resource_limits.limit_error(
+                    429, "tts_rate_limited", "Too many pronunciation requests. Please retry shortly.",
+                    headers={"Retry-After": str(retry_after)})
         try:
             async with asyncio.timeout(TTS_TIMEOUT_SECONDS):
                 audio, marks = await synth(req.text, voice, req.rate)
@@ -202,13 +245,13 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
                 "tts_upstream_timeout",
                 "The pronunciation service did not respond in time.",
             ) from exc
-        except NoAudioReceived as exc:
+        except edge_tts_provider.NoAudioReceived as exc:
             raise _tts_error(
                 502,
                 "tts_no_audio",
                 "The pronunciation service returned no audio.",
             ) from exc
-        except ClientResponseError as exc:
+        except edge_tts_provider.ClientResponseError as exc:
             if exc.status in {401, 403}:
                 raise _tts_error(
                     502,
@@ -220,13 +263,13 @@ async def api_tts(req: TTSReq, _identity: IdentityDependency):
                 "tts_upstream_error",
                 "The pronunciation service returned an unexpected response.",
             ) from exc
-        except (ClientError, WebSocketError) as exc:
+        except (edge_tts_provider.ClientError, edge_tts_provider.WebSocketError) as exc:
             raise _tts_error(
                 503,
                 "tts_upstream_unavailable",
                 "The pronunciation service could not be reached.",
             ) from exc
-        except EdgeTTSException as exc:
+        except edge_tts_provider.EdgeTTSException as exc:
             raise _tts_error(
                 502,
                 "tts_upstream_error",
@@ -257,6 +300,8 @@ class ExtractReq(BaseModel):
 
 @app.post("/api/extract")
 def api_extract(req: ExtractReq, _storage: PersonalStorageDependency):    # 用同步函数，FastAPI 自动丢线程池（yt-dlp/whisper 是阻塞的）
+    if extract_media is media_extractor.extract_media:  # a replaced extractor brings its own dependencies
+        media_extractor.ensure_runnable()
     try:
         return extract_media(
             req.url,
@@ -265,6 +310,8 @@ def api_extract(req: ExtractReq, _storage: PersonalStorageDependency):    # 用�
             req.vocals,
             req.source_language,
         )
+    except OptionalDependencyMissing:
+        raise
     except Exception as ex:
         return JSONResponse(status_code=400, content={"error": str(ex)})
 
@@ -290,7 +337,7 @@ def _load_azure_from_file():
 _load_azure_from_file()
 
 
-def _to_wav16k(raw: bytes, suffix: str) -> str:
+def _to_wav16k(raw: bytes, suffix: str, max_seconds: Optional[float] = None) -> str:
     """把上传的音频(webm/ogg/wav…)用 ffmpeg 转成 Azure 要的 16k 单声道 16bit PCM wav，返回临时文件路径。"""
     input_path = ""
     output_path = ""
@@ -304,7 +351,8 @@ def _to_wav16k(raw: bytes, suffix: str) -> str:
         subprocess.run(
             [
                 "ffmpeg", "-y", "-i", input_path,
-                "-ar", "16000", "-ac", "1", "-f", "wav", output_path,
+                "-ar", "16000", "-ac", "1", "-f", "wav",
+                *(["-t", str(max_seconds)] if max_seconds else []), output_path,
             ],
             check=True,
             capture_output=True,
@@ -324,9 +372,12 @@ def _to_wav16k(raw: bytes, suffix: str) -> str:
                 pass
 
 
+AZURE_CAPABILITY = capabilities.AZURE_ASSESSMENT
+
+
 def _assess(wav_path: str, reference_text: str, language: str) -> dict:
     """对 wav 跑 Azure 发音评测（音素粒度 + 漏读多读 + 韵律），返回结构化结果。阻塞调用，放线程池里跑。"""
-    import azure.cognitiveservices.speech as speechsdk
+    speechsdk = require(capabilities.AZURE_MODULE, AZURE_CAPABILITY)
     speech_config = speechsdk.SpeechConfig(subscription=AZURE_KEY, region=AZURE_REGION)
     audio_config = speechsdk.audio.AudioConfig(filename=wav_path)
     pa = speechsdk.PronunciationAssessmentConfig(
@@ -380,6 +431,10 @@ async def api_assess(_access: ProviderAccessDependency,
                      audio: UploadFile = File(...),
                      reference_text: str = Form(...),
                      accent: str = Form("en-US")):
+    # Order (V2-05): provider gate (dependency above), SDK installed, key configured,
+    # audio present, then ffmpeg when it runs. Installation is reported before configuration
+    # because a key cannot help a server without the SDK.
+    capabilities.ensure_installed(AZURE_CAPABILITY)
     if not AZURE_KEY:
         return JSONResponse(status_code=503, content={
             "ok": False, "error": "not_configured",
@@ -391,13 +446,26 @@ async def api_assess(_access: ProviderAccessDependency,
     language = accent if accent in ("en-US", "en-GB") else "en-US"
     wav = None
     try:
-        wav = await run_in_threadpool(_to_wav16k, raw, suffix)
+        try:
+            wav = await run_in_threadpool(_to_wav16k, raw, suffix)
+        except FileNotFoundError as exc:
+            # The real PATH lookup is the ffmpeg check (tests and CI fake subprocess.run);
+            # capabilities.report() uses the same lookup through shutil.which.
+            if not capabilities.ffmpeg_not_found(exc):
+                raise
+            raise OptionalDependencyMissing(FFMPEG_CAPABILITY, "ffmpeg") from exc
         return await run_in_threadpool(_assess, wav, reference_text, language)
+    except OptionalDependencyMissing:
+        raise
     except subprocess.CalledProcessError as ex:
+        # ffmpeg's stderr names temp paths and the build; it stays in the server log.
+        log.warning("assess: transcode failed: %r", ex.stderr)
         return JSONResponse(status_code=400, content={
-            "ok": False, "error": "transcode", "message": "音频转码失败：" + (ex.stderr or b"").decode("utf-8", "ignore")[-300:]})
-    except Exception as ex:
-        return JSONResponse(status_code=500, content={"ok": False, "error": "assess", "message": str(ex)})
+            "ok": False, "error": "transcode", "message": "音频转码失败。"})
+    except Exception:
+        log.exception("assess: pronunciation assessment failed")
+        return JSONResponse(status_code=500, content={
+            "ok": False, "error": "assess", "message": "发音评测失败，请稍后重试。"})
     finally:
         if wav:
             try: os.unlink(wav)
@@ -444,13 +512,16 @@ _whisper = None
 _whisper_init_lock = threading.Lock()
 
 
+LOCAL_WHISPER_CAPABILITY = capabilities.LOCAL_WHISPER
+
+
 def _transcribe_text(wav_path: str) -> str:
     """对一小段录音做本地转写，返回整段文字（用于跟读"基础"引擎的文字匹配）。"""
     global _whisper
     if _whisper is None:
         with _whisper_init_lock:
             if _whisper is None:
-                from faster_whisper import WhisperModel
+                WhisperModel = require("faster_whisper", LOCAL_WHISPER_CAPABILITY).WhisperModel
                 _whisper = WhisperModel(
                     WHISPER_MODEL,
                     device="cpu",
@@ -461,25 +532,64 @@ def _transcribe_text(wav_path: str) -> str:
     return " ".join(s.text.strip() for s in segs).strip()
 
 
+_local_transcribe_text = _transcribe_text
+FFMPEG_CAPABILITY = capabilities.FFMPEG
+
+
+def _local_whisper_missing() -> bool:
+    # The built-in recogniser needs faster-whisper. Checked before the ASR slot and
+    # before ffmpeg runs, so a CORE-only install answers a stable 503 without doing
+    # any transcode work and no slot can leak. (A replaced _transcribe_text is a
+    # different recogniser and brings its own dependencies.)
+    return (_transcribe_text is _local_transcribe_text
+            and capabilities.missing_dependency(LOCAL_WHISPER_CAPABILITY) is not None)
+
+
+def _wav_seconds(wav_path: str) -> float:
+    with wave.open(wav_path, "rb") as handle:
+        return handle.getnframes() / float(handle.getframerate() or 1)
+
+
 @app.post("/api/transcribe")
 async def api_transcribe(
     _identity: IdentityDependency, audio: UploadFile = File(...)
 ):
-    raw = await audio.read()
+    max_seconds = RESOURCE_LIMITS.transcribe_max_seconds
+    raw = await resource_limits.read_upload_capped(audio, RESOURCE_LIMITS.transcribe_max_bytes)
     if not raw:
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到音频。"})
+    if _local_whisper_missing():
+        raise OptionalDependencyMissing(LOCAL_WHISPER_CAPABILITY, "faster_whisper")
+    if not ASR_SLOT.try_acquire():
+        raise resource_limits.asr_busy()
     suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
     wav = None
     try:
-        wav = await run_in_threadpool(_to_wav16k, raw, suffix)
+        # "-t" bounds ffmpeg's decode work; the decoded WAV length is the duration
+        # check, because container headers can lie (or, for MediaRecorder WebM, be absent).
+        try:
+            wav = await run_in_threadpool(_to_wav16k, raw, suffix, max_seconds + 1)
+        except FileNotFoundError as exc:
+            if not capabilities.ffmpeg_not_found(exc):  # only a missing ffmpeg is "not installed"
+                raise
+            raise OptionalDependencyMissing(FFMPEG_CAPABILITY, "ffmpeg") from exc
+        if _wav_seconds(wav) > max_seconds:
+            raise resource_limits.limit_error(
+                422, "audio_too_long", f"Audio longer than {max_seconds} seconds is not accepted.")
         text = await run_in_threadpool(_transcribe_text, wav)
         return {"ok": True, "text": text}
-    except subprocess.CalledProcessError as ex:
+    except (HTTPException, OptionalDependencyMissing):  # CORE-only install: stable 503
+        raise
+    except (subprocess.CalledProcessError, wave.Error, EOFError) as ex:
+        log.warning("transcribe: transcode failed: %r", getattr(ex, "stderr", ex))
         return JSONResponse(status_code=400, content={
-            "ok": False, "message": "音频转码失败：" + (ex.stderr or b"").decode("utf-8", "ignore")[-300:]})
-    except Exception as ex:
-        return JSONResponse(status_code=500, content={"ok": False, "message": "本地识别失败：" + str(ex)})
+            "ok": False, "code": "transcode_failed", "message": "音频转码失败。"})
+    except Exception:
+        log.exception("transcribe: local recognition failed")
+        return JSONResponse(status_code=500, content={
+            "ok": False, "code": "asr_failed", "message": "本地识别失败。"})
     finally:
+        ASR_SLOT.release()
         if wav:
             try: os.unlink(wav)
             except OSError: pass
@@ -501,38 +611,80 @@ def _clean_doc_text(t: str) -> str:
 
 
 def _extract_doc_text(raw: bytes, filename: str) -> str:
-    import io
+    """Parse in an isolated, rlimited child process (services/document_worker.py)."""
     ext = os.path.splitext(filename or "")[1].lower()
-    if ext == ".pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(raw))
-        return "\n\n".join((p.extract_text() or "") for p in reader.pages).strip()
-    if ext == ".docx":
-        import docx
-        d = docx.Document(io.BytesIO(raw))
-        return "\n".join(p.text for p in d.paragraphs if p.text.strip()).strip()
     if ext == ".doc":
         raise ValueError("doc_old")
-    raise ValueError("unsupported")
+    if ext not in (".pdf", ".docx"):
+        raise ValueError("unsupported")
+    if ext == ".docx":  # cheap central-directory check before paying for a child
+        resource_limits.check_docx_archive(raw, RESOURCE_LIMITS.docx_max_uncompressed_bytes)
+    limits = RESOURCE_LIMITS
+    return run_document_extraction(
+        raw, ext, pdf_max_pages=limits.pdf_max_pages,
+        docx_max_uncompressed=limits.docx_max_uncompressed_bytes,
+        memory_bytes=limits.doc_parse_memory_bytes, cpu_seconds=limits.doc_parse_cpu_seconds,
+        timeout_seconds=limits.doc_parse_timeout_seconds, max_chars=limits.doc_max_chars,
+    )
+
+
+_DOC_LIMIT_MESSAGES = {
+    "document_too_many_pages": "PDF 页数超过上限。",
+    "document_too_large": "文档内容过大（解压后或提取出的文字超出上限）。",
+    "document_too_complex": "文档过于复杂，超出解析资源上限。",
+}
+
+
+def _document_unreadable(ex: Optional[Exception] = None) -> HTTPException:
+    if ex is not None:
+        log.warning("extract-doc: parse failed", exc_info=ex)
+    return resource_limits.limit_error(
+        422, "document_unreadable", "文件无法解析，请确认是完整的 PDF 或 .docx 文件。")
+
+
+DOCUMENT_CAPABILITIES = {ext: capability for ext, (_module, capability) in
+                         capabilities.DOCUMENT_PARSERS.items()}
 
 
 @app.post("/api/extract-doc")
 async def api_extract_doc(
     _identity: IdentityDependency, doc: UploadFile = File(...)
 ):
-    raw = await doc.read()
+    raw = await resource_limits.read_upload_capped(doc, RESOURCE_LIMITS.extract_doc_max_bytes)
     if not raw:
         return JSONResponse(status_code=400, content={"ok": False, "message": "没收到文件。"})
     name = doc.filename or ""
     ext = os.path.splitext(name)[1].lower()
+    # Same module check the worker child makes, before a slot or a child is spent. The
+    # child runs with -E -s, so a parser reachable only via PYTHONPATH or user site-packages
+    # passes here and still answers the child's own 503 dependency_missing.
+    if ext in DOCUMENT_CAPABILITIES:
+        capabilities.ensure_installed(DOCUMENT_CAPABILITIES[ext])
+    if not EXTRACT_DOC_SLOT.try_acquire():
+        raise resource_limits.document_busy()
     try:
         text = await run_in_threadpool(_extract_doc_text, raw, name)
+    except resource_limits.DocumentDependencyMissing as err:  # CORE-only install
+        raise HTTPException(status_code=503, detail=err.detail()) from err
+    except resource_limits.DocumentWorkerUnavailable as err:
+        log.error("extract-doc: %s", err)
+        raise resource_limits.limit_error(
+            503, "document_worker_unavailable", "文档解析暂不可用。") from err
+    except resource_limits.DocumentLimitError as err:
+        if err.code != "document_unreadable":
+            raise resource_limits.limit_error(422, err.code, _DOC_LIMIT_MESSAGES[err.code]) from err
+        raise _document_unreadable() from err
     except ValueError as ve:
+        if str(ve) not in ("doc_old", "unsupported"):
+            raise _document_unreadable(ve) from ve
         msg = ("旧版 .doc 暂不支持，请用 Word 另存为 .docx 或导出 PDF 再上传。"
                if str(ve) == "doc_old" else "只支持 PDF 和 .docx 文件。")
         return JSONResponse(status_code=400, content={"ok": False, "message": msg})
     except Exception as ex:
-        return JSONResponse(status_code=500, content={"ok": False, "message": "解析失败：" + str(ex)})
+        # Parsers of untrusted files raise anything; details stay in server logs.
+        raise _document_unreadable(ex) from ex
+    finally:
+        EXTRACT_DOC_SLOT.release()
     text = _clean_doc_text(text)
     if not text:
         msg = ("这个 PDF 没有可提取的文字（多半是扫描/图片版），需要 OCR 才能识别，暂未支持。"
@@ -593,8 +745,8 @@ def word_break(text: str, answer: str, maxlen: int = 20):
 
 
 class SegReq(BaseModel):
-    text: str
-    answer: str = ""
+    text: str = Field(max_length=RESOURCE_LIMITS.segment_max_chars)
+    answer: str = Field("", max_length=RESOURCE_LIMITS.segment_max_chars)
 
 
 @app.post("/api/segment")
@@ -606,7 +758,7 @@ async def api_segment(req: SegReq):
 # ---------- 音标：本地 CMU 词典→IPA（离线、覆盖广、不依赖国外词典 API）----------
 _e2ipa = None
 @app.get("/api/ipa")
-async def api_ipa(word: str = ""):
+async def api_ipa(word: str = Query("", max_length=RESOURCE_LIMITS.ipa_max_chars)):
     """查单词音标。本地 eng_to_ipa（含 CMU 词典，规则/不规则/人名/缩写都覆盖）。
     查不到的生僻/合成词返回空串，前端再退到在线词典兜底。"""
     global _e2ipa
@@ -621,6 +773,17 @@ async def api_ipa(word: str = ""):
         return {"ipa": ""}
     ok = bool(res) and "*" not in res and res.strip().lower() != w.lower()
     return {"ipa": res if ok else ""}
+
+
+@app.get("/api/capabilities")
+async def api_capabilities(identity: IdentityDependency):
+    """V2-05 / C7: which optional capabilities this server can serve, and why not.
+
+    Same identity rule as the learning routes (cloud: an authenticated session).
+    Only state codes are returned; whether an Azure key is configured is one
+    reason code, never the key, its tail or the region.
+    """
+    return capabilities.report(identity.mode, configured={AZURE_CAPABILITY: bool(AZURE_KEY)})
 
 
 @app.get("/api/health")

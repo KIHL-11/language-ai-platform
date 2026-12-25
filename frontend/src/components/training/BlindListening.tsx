@@ -1,9 +1,13 @@
 import { useState } from 'react'
 
+import { AnalysisPanel, TranslationToggles, Translations } from '../AnalysisPanel'
+import type { Dimensions } from '../../types/analysis'
 import type { LessonSentence } from '../../types/lesson'
 import SegmentPlayer from './SegmentPlayer'
 
 interface BlindListeningProps {
+  analysis?: Dimensions
+  other?: 'de' | 'en'
   sentence: LessonSentence
   sentenceIndex: number
   sentenceCount: number
@@ -12,13 +16,14 @@ interface BlindListeningProps {
 }
 
 export default function BlindListening({
-  sentence,
+  sentence, analysis, other = 'de',
   sentenceIndex,
   sentenceCount,
   audioUrl,
   onNext,
 }: BlindListeningProps) {
   const [revealedSentenceId, setRevealedSentenceId] = useState<number | null>(null)
+  const [visible, setVisible] = useState({ chinese: true, parallel: false })
   const isRevealed = revealedSentenceId === sentence.id
   const isFinalSentence = sentenceIndex === sentenceCount - 1
 
@@ -41,9 +46,9 @@ export default function BlindListening({
             <p className="text-lg font-semibold leading-8 text-[#18211f]">
               {sentence.text}
             </p>
-            <p className="mt-3 border-l-4 border-[#176b5b] pl-4 leading-7 text-[#4f5c57]">
-              {sentence.translation || 'Translation unavailable.'}
-            </p>
+            <TranslationToggles other={other} visible={visible} toggle={key => setVisible(v => ({ ...v, [key]: !v[key] }))} />
+            <Translations d={analysis} other={other} legacy={sentence.translation} visible={visible} />
+            {analysis && <AnalysisPanel d={analysis} id={sentence.id} text={sentence.text} other={other} />}
           </div>
         ) : (
           <p className="text-sm leading-6 text-[#66726e]">
@@ -55,11 +60,10 @@ export default function BlindListening({
       <div className="mt-5 flex flex-wrap justify-end gap-3">
         <button
           type="button"
-          onClick={() => setRevealedSentenceId(sentence.id)}
-          disabled={isRevealed}
+          onClick={() => setRevealedSentenceId(isRevealed ? null : sentence.id)}
           className="h-10 border border-[#176b5b] bg-white px-4 text-sm font-semibold text-[#176b5b] hover:bg-[#edf5f2] focus:outline-none focus:ring-2 focus:ring-[#176b5b] focus:ring-offset-2 disabled:cursor-default disabled:border-[#c9d5d0] disabled:text-[#84908b]"
         >
-          Reveal transcript
+          {isRevealed ? 'Hide again' : 'Reveal transcript'}
         </button>
         <button
           type="button"

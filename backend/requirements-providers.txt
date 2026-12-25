@@ -1,0 +1,12 @@
+# ===== PROVIDERS：外部服务客户端 =====
+# 装法： pip install -r requirements-providers.txt
+-r requirements-core.txt
+
+# TTS：自然嗓音 + 词级时间点（aiohttp 由 edge-tts 传递引入）
+edge-tts==7.3.1
+
+# 视频/音频提取（字幕优先，没字幕走 LOCAL AI 的 Whisper）
+yt-dlp==2026.12.12
+
+# 发音评测（Azure；可选功能，没配 key 会自动退回浏览器识别，不影响其余模式）
+azure-cognitiveservices-speech==1.50.0

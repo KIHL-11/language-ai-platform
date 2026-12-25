@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { decideChunkSuggestion, generateChunkSuggestions } from '../api/aiChunks'
+import { AnalysisUnavailable, decideChunkSuggestion, generateChunkSuggestions } from '../api/aiChunks'
 import type { AiChunkBatch, AiChunkCandidate, CandidateEdit } from '../types/aiChunks'
 import type { SourceLanguage } from '../types/lesson'
 
@@ -29,7 +29,11 @@ export default function AiChunkOrganizer({ learnerId }: Props) {
       }])))
       setError(null)
       setNotice(null)
-    } catch { setError('Chunk candidates could not be generated.') }
+    } catch (error) {
+      setBatch(null)
+      setNotice(null)
+      setError(error instanceof AnalysisUnavailable ? '尚未配置 AI，未生成候选。' : 'Chunk candidates could not be generated.')
+    }
     finally { setBusy(null) }
   }
 
@@ -57,7 +61,7 @@ export default function AiChunkOrganizer({ learnerId }: Props) {
 
   return <section className="mt-8 border-y border-[#ccd6d1] bg-white p-5" aria-labelledby="ai-chunk-title">
     <h2 id="ai-chunk-title" className="text-xl font-semibold">AI Chunk Organizer</h2>
-    <p className="mt-1 text-sm text-[#66726e]">Mock mode proposes source-grounded expressions. Nothing is saved until you accept it.</p>
+    <p className="mt-1 text-sm text-[#66726e]">Only verified candidates can be saved. 模拟数据仅供演示。</p>
     <div className="mt-4 flex gap-2">
       {(['en', 'de'] as const).map((value) => <button key={value} type="button" aria-label={`Candidate language: ${value === 'en' ? 'English' : 'German'}`} aria-pressed={language === value} onClick={() => setLanguage(value)} className="h-9 border border-[#aebcb6] px-3 aria-pressed:bg-[#dce9e4]">{value === 'en' ? 'English' : 'German'}</button>)}
     </div>
@@ -70,8 +74,10 @@ export default function AiChunkOrganizer({ learnerId }: Props) {
     <ul className="mt-5 space-y-4">
       {batch?.candidates.map((candidate) => {
         const edit = edits[candidate.candidate_id]
-        const proposed = candidate.state === 'proposed'
+        const preview = candidate.proposal_model.startsWith('mock') || candidate.quality_flags.includes('mock_adapter')
+        const proposed = candidate.state === 'proposed' && !preview
         return <li key={candidate.candidate_id} className="border border-[#ccd6d1] p-4">
+          {preview && <p>模拟数据 · 禁止入库</p>}
           <p className="text-sm font-medium uppercase text-[#66726e]">{candidate.state.replaceAll('_', ' ')}</p>
           {proposed && edit ? <>
             <label className="mt-2 block text-sm" htmlFor={`candidate-text-${candidate.candidate_id}`}>Chunk</label>

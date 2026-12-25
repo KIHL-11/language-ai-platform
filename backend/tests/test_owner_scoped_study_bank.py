@@ -9,6 +9,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from analysis_fixtures import trusted_snapshot
 from fastapi.testclient import TestClient
 
 import app as app_module
@@ -59,7 +60,12 @@ def _migration(dsn: str, filename: str) -> None:
         )
 
 
-def _lesson() -> Lesson:
+def _verified_lesson() -> Lesson:
+    return Lesson.model_validate(trusted_snapshot(_lesson(), f"cloud:{OWNER_A}"))
+
+
+def _transcript_lesson() -> Lesson:
+    """Source for a learner's manual selection, with no generated content."""
     return Lesson.model_validate({
         "id": "owned-lesson",
         "title": "Owned lesson",
@@ -71,14 +77,22 @@ def _lesson() -> Lesson:
         "sentences": [{
             "id": 1,
             "text": "We can figure it out.",
-            "translation": "我们能解决。",
             "start": 1.5,
             "end": 4.0,
-            "chunks": [{"text": "figure it out", "meaning": "解决"}],
-            "ai_status": "ok",
         }],
-        "ai": {"provider": "mock", "status": "complete"},
+        "ai": {"provider": "none", "status": "failed"},
     })
+
+
+def _lesson() -> Lesson:
+    payload = _transcript_lesson().model_dump()
+    payload["sentences"][0].update(
+        translation="我们能解决。",
+        chunks=[{"text": "figure it out", "meaning": "解决"}],
+        ai_status="ok",
+    )
+    payload["ai"] = {"provider": "mock", "status": "complete"}
+    return Lesson.model_validate(payload)
 
 
 def _manual(owner: str, *, text: str = "figure it out") -> StudyItemInput:
@@ -347,9 +361,37 @@ def test_batch_failure_rolls_back_every_insert(cloud_repositories):
     assert repository.list_items(OWNER_A, active=None) == []
 
 
+def test_cloud_manual_transcript_selection_is_idempotent(cloud_repositories):
+    _, study, library = cloud_repositories
+    item = library.create_for_owner(OWNER_A, _transcript_lesson())
+    selection = _media(OWNER_A, item.id, sentence_translation=item.lesson.sentences[0].translation)
+    payload = {"items": [selection.model_dump(mode="json")]}
+    with _as_owner(OWNER_A, study, library):
+        first = client.post("/api/study-bank/items/bulk", json=payload)
+        again = client.post("/api/study-bank/items/bulk", json=payload)
+    assert first.status_code == again.status_code == 200
+    assert (first.json()["created"], again.json()["created"]) == (1, 0)
+    assert [row.text for row in study.list_items(OWNER_A, active=None)] == ["figure it out"]
+
+
+@pytest.mark.parametrize("provider", ["mock", "ollama"])
+def test_cloud_rejects_unverified_analysis_even_for_exact_source_text(cloud_repositories, provider):
+    _, study, library = cloud_repositories
+    lesson = _lesson()
+    # A provider name and complete status alone cannot establish real_success.
+    lesson.ai.provider = provider
+    item = library.create_for_owner(OWNER_A, lesson)
+    payload = {"items": [_media(OWNER_A, item.id).model_dump(mode="json")]}
+    with _as_owner(OWNER_A, study, library):
+        response = client.post("/api/study-bank/items/bulk", json=payload)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "unverified_ai_source"
+    assert study.list_items(OWNER_A, active=None) == []
+
+
 def test_cloud_api_authorizes_library_provenance_and_review_flow(cloud_repositories):
     _, study, library = cloud_repositories
-    library_item = library.create_for_owner(OWNER_A, _lesson())
+    library_item = library.create_for_owner(OWNER_A, _verified_lesson())
     payload = {"items": [_media(OWNER_A, library_item.id).model_dump(mode="json")]}
     with _as_owner(OWNER_A, study, library):
         saved = client.post("/api/study-bank/items/bulk", json=payload)
@@ -404,7 +446,7 @@ def test_forged_library_provenance_and_owner_claim_are_rejected(cloud_repositori
 
 def test_forged_sentence_snapshot_is_rejected_without_writing(cloud_repositories):
     _, study, library = cloud_repositories
-    item = library.create_for_owner(OWNER_A, _lesson())
+    item = library.create_for_owner(OWNER_A, _verified_lesson())
     with _as_owner(OWNER_A, study, library):
         response = client.post(
             "/api/study-bank/items/bulk",
@@ -418,7 +460,7 @@ def test_library_provenance_verifier_failure_is_controlled(
     cloud_repositories, monkeypatch
 ):
     _, study, library = cloud_repositories
-    item = library.create_for_owner(OWNER_A, _lesson())
+    item = library.create_for_owner(OWNER_A, _verified_lesson())
     monkeypatch.setattr(
         library,
         "get_for_owner",
@@ -544,7 +586,7 @@ def test_wrong_owner_and_missing_rating_are_non_enumerating(cloud_repositories):
 )
 def test_media_save_rejects_forged_language_or_text(cloud_repositories, value):
     _, study, library = cloud_repositories
-    item = library.create_for_owner(OWNER_A, _lesson())
+    item = library.create_for_owner(OWNER_A, _verified_lesson())
     request = _media(OWNER_A, item.id).model_copy(update=value)
     with _as_owner(OWNER_A, study, library):
         response = client.post(
@@ -559,7 +601,7 @@ def test_library_delete_during_save_rolls_back_study_item(
     cloud_repositories, monkeypatch
 ):
     _, study, library = cloud_repositories
-    item = library.create_for_owner(OWNER_A, _lesson())
+    item = library.create_for_owner(OWNER_A, _verified_lesson())
     original = library.get_for_owner
 
     def delete_after_read(owner, item_id):

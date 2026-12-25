@@ -1,0 +1,142 @@
+name: CORE runtime acceptance
+# V2-R1 acceptance A1 / A3 / A4 / A5 / A6 / A7-proxy on x86_64 and aarch64 (A9), per
+# docs/v2-review/14-CORE-RUNTIME-IMPL-SPEC.md section 9. NOT a required check.
+# Reuses the GitHub-hosted ubuntu-24.04 / ubuntu-24.04-arm runners (throwaway
+# VMs with systemd as PID 1); no cloud account, no credentials, no #106 files.
+# The backend runs in mock mode on loopback only; no external API is called.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - '.github/scripts/core_runtime_acceptance.py'
+      - '.github/workflows/core-runtime-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: core-runtime-acceptance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: CORE runtime acceptance (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Host packages (Python 3.12 venv, PostgreSQL 16 for A3)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3.12-venv postgresql-16 postgresql-client-16
+          sudo systemctl stop postgresql.service  # not running while A5-A7 are measured
+          uname -m; python3.12 --version
+      - name: A4 - runtime-only CORE venv without pip (no dev deps, no tests run in it)
+        # Owner decision 2026-12-16 (spec 14 section 9.2): pip lives in a separate
+        # tool venv; the measured and served CORE venv has no pip at all.
+        run: |
+          python3.12 -m venv --without-pip /tmp/core-venv
+          python3.12 -m venv /tmp/pip-tool
+          /tmp/pip-tool/bin/pip --version
+          /tmp/pip-tool/bin/pip --python /tmp/core-venv/bin/python install --no-cache-dir -r backend/requirements-core.txt
+          /tmp/pip-tool/bin/pip --python /tmp/core-venv/bin/python check
+          du -s --block-size=1M /tmp/core-venv
+          du -s --apparent-size --block-size=1M /tmp/core-venv
+      - name: A1 - full install changes only by exact declared upgrades
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          set -euo pipefail
+          base="$(git merge-base HEAD "$BASE_REF")"
+          echo "A1 base: $base  head: $HEAD_SHA"
+          /tmp/pip-tool/bin/python -B -m unittest discover -s backend/ci -p test_check_a1_upgrades.py -v
+          mkdir -p "$RUNNER_TEMP/a1/base" "$RUNNER_TEMP/a1/head"
+          git archive "$base" backend | tar -x -C "$RUNNER_TEMP/a1/base"
+          git archive HEAD backend | tar -x -C "$RUNNER_TEMP/a1/head"
+          declarations=backend/requirements-a1-upgrades.txt
+          historical="$RUNNER_TEMP/a1/base-upgrades.txt"
+          : > "$historical"
+          if [ -n "$(git ls-tree "$BASE_REF" -- "$declarations")" ]; then
+            git show "$BASE_REF:$declarations" > "$historical"
+          fi
+          git show "HEAD:$declarations" > "$RUNNER_TEMP/a1/head-upgrades.txt"
+          for side in base head; do
+            for index in cpu pypi; do
+              extra=(); [ "$index" = cpu ] && extra=(--extra-index-url https://download.pytorch.org/whl/cpu)
+              /tmp/pip-tool/bin/pip install -q --dry-run --ignore-installed --report "$RUNNER_TEMP/a1/$side-$index.json" \
+                -r "$RUNNER_TEMP/a1/$side/backend/requirements.txt" "${extra[@]}"
+            done
+          done
+          /tmp/pip-tool/bin/python -B backend/ci/check_a1_upgrades.py "$RUNNER_TEMP/a1" "$base" \
+            "$historical" "$RUNNER_TEMP/a1/head-upgrades.txt"
+      - name: Must be CORE only
+        run: |
+          /tmp/core-venv/bin/python - <<'PY'
+          import importlib.util, sys
+          bad = [m for m in ("torch", "sentence_transformers", "faster_whisper", "ctranslate2",
+                             "edge_tts", "aiohttp", "yt_dlp", "azure", "pytest", "pip")
+                 if importlib.util.find_spec(m) is not None]
+          print("unexpected packages:", bad)
+          sys.exit(1 if bad else 0)
+          PY
+      - name: Non-root service user and a private copy of backend/
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin lapcore
+          sudo install -d -m 0755 /srv/lap-core
+          sudo cp -a backend /srv/lap-core/backend
+          sudo chown -R lapcore:lapcore /srv/lap-core/backend
+      - name: A5 / A6 / A7-proxy from the pip-less venv under systemd-run (CPUQuota=200%, MemoryMax=12G)
+        run: |
+          sudo python3 .github/scripts/core_runtime_acceptance.py \
+            --venv /tmp/core-venv --pip-tool /tmp/pip-tool --backend /srv/lap-core/backend --launcher systemd --user lapcore \
+            --commit "$HEAD_SHA" --out "$RUNNER_TEMP/core-runtime-${{ matrix.arch }}.json"
+      - name: A3 - CORE-only test selection on this arch (venv core + dev, PostgreSQL 16)
+        if: ${{ !cancelled() }}
+        env:
+          AI_MODE: mock
+          PYTHONPATH: backend
+          CLOUD_P1_REQUIRE_POSTGRES: "1"
+          CLOUD_BACKUP_REQUIRE_PG_TOOLS: "1"
+          CLOUD_DRILL_DISPOSABLE: "yes"
+          CLOUD_PG_BIN: /usr/lib/postgresql/16/bin
+          TEST_POSTGRES_DSN: postgresql://language_ai_test:language_ai_test@127.0.0.1:5432/language_ai_test
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql.service
+          for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
+          sudo -u postgres /usr/lib/postgresql/16/bin/psql -X -q -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE language_ai_test LOGIN SUPERUSER PASSWORD 'language_ai_test'" \
+            -c "CREATE DATABASE language_ai_test OWNER language_ai_test"
+          python3.12 -m venv /tmp/core-test-venv
+          /tmp/core-test-venv/bin/pip install -q -r backend/requirements-core.txt -r backend/requirements-dev.txt
+          /tmp/core-test-venv/bin/python .github/scripts/require_postgres.py
+          /tmp/core-test-venv/bin/python -m pytest -q -rs -p no:cacheprovider backend/tests \
+            -m "not local_ai and not providers" --junitxml "$RUNNER_TEMP/core-a3-junit.xml"
+          python3 .github/scripts/audit_skips.py "$RUNNER_TEMP/core-a3-junit.xml"
+          /tmp/core-test-venv/bin/python .github/scripts/audit_core_selection.py "$RUNNER_TEMP/core-a3-junit.xml" backend/tests
+      - name: Service log on failure
+        if: failure()
+        run: sudo journalctl -u lap-core --no-pager -n 200 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: core-runtime-acceptance-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/core-runtime-${{ matrix.arch }}.json
+            ${{ runner.temp }}/a1/a1.json
+            ${{ runner.temp }}/core-a3-junit.xml
+          if-no-files-found: warn

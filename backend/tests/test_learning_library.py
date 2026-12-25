@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
+from analysis_fixtures import trusted_snapshot
 from services.api import library_api
 from services.library.store import (
     LearningLibraryStore,
@@ -512,7 +513,7 @@ def api_store(tmp_path, monkeypatch):
 
 
 def test_library_api_create_list_get_progress_delete(api_store):
-    created = client.post("/api/library/items", json={"lesson": lesson().model_dump(mode="json")})
+    created = client.post("/api/library/items", json={"lesson": trusted_snapshot(lesson())})
     assert created.status_code == 200
     item_id = created.json()["id"]
 
@@ -556,7 +557,7 @@ def test_library_audio_endpoint_serves_only_saved_audio(api_store):
     (api_store.source_media_root / "lesson.mp3").write_bytes(b"saved audio")
     response = client.post(
         "/api/library/items",
-        json={"lesson": lesson(audio_url="/media/lesson.mp3").model_dump(mode="json")},
+        json={"lesson": trusted_snapshot(lesson(audio_url="/media/lesson.mp3"))},
     )
     item_id = response.json()["id"]
 
@@ -569,7 +570,7 @@ def test_library_audio_endpoint_serves_only_saved_audio(api_store):
 
 def test_library_api_invalid_progress_does_not_change_lesson(api_store):
     item = client.post(
-        "/api/library/items", json={"lesson": lesson().model_dump(mode="json")}
+        "/api/library/items", json={"lesson": trusted_snapshot(lesson())}
     ).json()
 
     response = client.patch(
@@ -584,7 +585,7 @@ def test_library_api_invalid_progress_does_not_change_lesson(api_store):
 
 def test_library_api_rejects_invalid_listening_position(api_store):
     item = client.post(
-        "/api/library/items", json={"lesson": lesson().model_dump(mode="json")}
+        "/api/library/items", json={"lesson": trusted_snapshot(lesson())}
     ).json()
 
     response = client.patch(

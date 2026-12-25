@@ -10,7 +10,7 @@ from services.cloud.roles import create_runtime_role, grant_runtime
 from services.cloud.preflight import require_preflight
 from services.auth.sessions import BrowserSessionRepository, COOKIE_NAME
 from services.library.postgres import PostgresOwnerScopedLibraryRepository, FilesystemMediaObjectStore
-from test_owner_scoped_study_bank import _lesson, _media
+from test_owner_scoped_study_bank import _lesson, _media, _transcript_lesson
 
 ADMIN = "postgresql://e2e_admin:e2e_admin@127.0.0.1:5432/e2e_disposable"
 RUNTIME = "postgresql://e2e_runtime:e2e_runtime@127.0.0.1:5432/e2e_disposable"
@@ -63,7 +63,9 @@ owner_a, owner_b = "synthetic-e2e-a", "synthetic-e2e-b"
 with psycopg.connect(ADMIN) as conn:
     conn.execute("INSERT INTO cloud_users (user_id, created_at) VALUES (%s, now()), (%s, now())", (owner_a, owner_b))
 library = PostgresOwnerScopedLibraryRepository(RUNTIME, FilesystemMediaObjectStore(os.environ["CLOUD_MEDIA_ROOT"]))
-item = library.create_for_owner(owner_a, _lesson())
+# #91 exercises a manual selection from the transcript. A mock analysis is
+# deliberately ineligible for Study Bank writes, even with exact provenance.
+item = library.create_for_owner(owner_a, _transcript_lesson())
 # Synthetic audio for the #97 regression: one object stays referenced, the other
 # belongs to an item the browser deletes; its bytes must be queued, not unlinked.
 keep_audio = hashlib.sha256(b"e2e-keep").digest() * 256
@@ -90,7 +92,8 @@ for label, owner in (("read", owner_a), ("b", owner_b), ("logout", owner_a), ("r
         json.dump(state, handle)
 media_input = state_dir / "media-study-input.json"
 with os.fdopen(os.open(media_input, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-    json.dump({"items": [_media(owner_a, item.id).model_dump(mode="json")]}, handle)
+    selection = _media(owner_a, item.id, sentence_translation=item.lesson.sentences[0].translation)
+    json.dump({"items": [selection.model_dump(mode="json")]}, handle)
 outbox_fixture = state_dir / "outbox-fixture.json"
 with os.fdopen(os.open(outbox_fixture, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
     json.dump({

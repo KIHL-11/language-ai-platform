@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 
 import app as app_module
+from analysis_fixtures import trusted_snapshot
 from services.api import chunk_api
 from services.api import study_bank_api
 from services.retrieval.chunk_memory import ChunkMemoryService
@@ -97,7 +98,7 @@ def test_store_lesson_chunks_for_user_is_idempotent(tmp_path, monkeypatch):
     service(tmp_path, monkeypatch)
     payload = {
         "user_id": "user-api",
-        "lesson": lesson_payload(),
+        "lesson": trusted_snapshot(lesson_payload()),
         "source_media_id": "youtube:lesson",
     }
 
@@ -114,13 +115,14 @@ def test_store_lesson_chunks_skips_noise_without_blocking_valid_chunks(
     value = service(tmp_path, monkeypatch)
     payload = {
         "user_id": "user-api",
-        "lesson": lesson_payload(),
+        "lesson": trusted_snapshot(lesson_payload()),
         "source_media_id": "youtube:lesson",
     }
     payload["lesson"]["sentences"][0]["chunks"] = [
         {"text": "[music]", "meaning": ""},
         {"text": "&gt;&gt; Sounds good.", "meaning": "好主意。"},
     ]
+    payload["lesson"] = trusted_snapshot(payload["lesson"])
 
     response = client.post("/api/chunks/memory/from-lesson", json=payload)
 

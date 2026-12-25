@@ -37,6 +37,19 @@ describe('Study curation', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it('does not allow historical or mock candidates through either save entry', async () => {
+    const legacy = { ...libraryItem.lesson }
+    delete legacy.analysis
+    const { rerender } = render(<StudyCuration item={{ ...libraryItem, lesson: legacy }} onBack={vi.fn()} />)
+    const save = await screen.findByRole('button', { name: 'Save' })
+    expect(save).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Select figuring' })).toBeDisabled()
+    rerender(<StudyCuration item={{ ...libraryItem, lesson: { ...libraryItem.lesson,
+      ai: { provider: 'mock', status: 'complete' } } }} onBack={vi.fn()} />)
+    expect(save).toBeDisabled()
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
+  })
+
   it('shows recommended words with source context and metadata by default', async () => {
     render(<StudyCuration item={libraryItem} onBack={vi.fn()} />)
 

@@ -1,14 +1,25 @@
 import json
 
+import pytest
+
 import app as app_module
 from fastapi.testclient import TestClient
-from yt_dlp.utils import DownloadError
+try:
+    from yt_dlp.utils import DownloadError
+except ModuleNotFoundError:  # CORE-only install: every test that uses it is marked `providers`
+    DownloadError = None
 
 from services.ai.llm_client import LLMRateLimitError, llm
 from services.api import lesson_api
 
 
 client = TestClient(app_module.app)
+
+
+@pytest.fixture
+def injected_client(monkeypatch):
+    from functools import partial
+    monkeypatch.setattr(lesson_api, "create_lesson", partial(lesson_api.create_lesson, llm_client=llm))
 
 
 def extracted_media():
@@ -54,7 +65,7 @@ def test_extract_route_keeps_legacy_request_compatible(monkeypatch):
     assert calls == [("https://youtu.be/short", None, None, False, "en")]
 
 
-def test_lesson_create_route_still_accepts_direct_sentences(monkeypatch):
+def test_lesson_create_route_still_accepts_direct_sentences(monkeypatch, injected_client):
     monkeypatch.setattr(llm, "chat", lambda messages: ai_response())
 
     response = client.post(
@@ -68,7 +79,7 @@ def test_lesson_create_route_still_accepts_direct_sentences(monkeypatch):
     assert response.json()["sentences"][0]["translation"] == "你好，世界。"
 
 
-def test_lesson_from_url_builds_structured_lesson(monkeypatch):
+def test_lesson_from_url_builds_structured_lesson(monkeypatch, injected_client):
     monkeypatch.setattr(
         lesson_api,
         "extract_media",
@@ -122,7 +133,7 @@ def test_lesson_from_url_rejects_invalid_time_range():
     assert response.status_code == 422
 
 
-def test_lesson_from_url_returns_fallback_lesson_on_ai_429(monkeypatch):
+def test_lesson_from_url_returns_fallback_lesson_on_ai_429(monkeypatch, injected_client):
     monkeypatch.setattr(
         lesson_api,
         "extract_media",
@@ -143,7 +154,7 @@ def test_lesson_from_url_returns_fallback_lesson_on_ai_429(monkeypatch):
     assert response.json()["ai"]["status"] == "failed"
 
 
-def test_lesson_from_url_accepts_whisper_fallback_transcript(monkeypatch):
+def test_lesson_from_url_accepts_whisper_fallback_transcript(monkeypatch, injected_client):
     extracted = extracted_media()
     extracted["source"] = "whisper"
     extracted["sentences"][0]["text"] = "Fallback transcript."
@@ -164,17 +175,83 @@ def test_lesson_from_url_accepts_whisper_fallback_transcript(monkeypatch):
     assert response.json()["sentences"][0]["text"] == "Fallback transcript."
 
 
-def test_lesson_from_url_returns_controlled_error_for_media_failure(monkeypatch):
-    def fail_media(url, start, end, vocals, source_language):
-        raise DownloadError("Media download failed")
+@pytest.mark.providers
+def test_lesson_from_url_returns_controlled_error_for_media_failure(
+    monkeypatch, tmp_path, caplog, capsys
+):
+    from urllib.error import HTTPError
 
-    monkeypatch.setattr(lesson_api, "extract_media", fail_media)
+    from yt_dlp.utils import ExtractorError
 
-    response = client.post(
-        "/api/lesson/from-url",
-        json={"url": "https://youtu.be/unavailable", "source_language": "en"},
+    from services.media import extractor
+
+    url = "https://fake-user:fake-password@example.invalid/video?token=fake-query-token"
+    signed_url = "https://media.example.invalid/stream?signature=fake-signature"
+    raw_message = f"{url} Cookie: fake-cookie {signed_url}"
+    format_error = ExtractorError(
+        "Requested format is not available. Use --list-formats for a list of available formats",
+        expected=True,
+        video_id="fake-upstream-id",
+    )
+    cases = (
+        (True, RuntimeError(raw_message), "subtitle_extraction", "Subtitle extraction failed"),
+        (
+            False,
+            DownloadError(raw_message, (ExtractorError, format_error, None)),
+            "format_selection",
+            "Requested media format is unavailable",
+        ),
+        (
+            False,
+            DownloadError(f"Upstream mentioned Requested format is not available: {raw_message}"),
+            "media_download",
+            "Media download failed",
+        ),
+        (
+            False,
+            HTTPError(signed_url, 403, raw_message, {}, None),
+            "media_download",
+            "Media download failed",
+        ),
     )
 
-    assert response.status_code == 400
-    assert response.json() == {"detail": "Media download failed"}
-    assert "Traceback" not in response.text
+    class FailingDownloader:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+        def extract_info(self, url, download):
+            if bool(self.options.get("skip_download")) == subtitle_phase:
+                dependency_logger = self.options["logger"]
+                dependency_logger.debug(raw_message)
+                dependency_logger.warning(raw_message)
+                dependency_logger.error(raw_message)
+                raise error
+            return {}
+
+    monkeypatch.setattr(extractor, "YoutubeDL", FailingDownloader)
+    monkeypatch.setattr(extractor, "MEDIA", tmp_path)
+    monkeypatch.setattr(extractor, "ensure_runnable", lambda: None)
+    for subtitle_phase, error, phase, detail in cases:
+        for route, error_key in (("/api/lesson/from-url", "detail"), ("/api/extract", "error")):
+            caplog.clear()
+            response = client.post(route, json={"url": url, "source_language": "en"})
+
+            assert response.status_code == 400
+            assert response.json() == {error_key: detail}
+            phases = [record for record in caplog.records if record.name == extractor.__name__]
+            assert len(phases) == 1
+            assert f"phase={phase} " in phases[0].getMessage()
+            assert phases[0].exc_info is None
+            captured = capsys.readouterr()
+            output = response.text + caplog.text + captured.out + captured.err
+            for secret in (
+                "fake-user", "fake-password", "fake-query-token", "fake-cookie",
+                "fake-signature", "fake-upstream-id", "Traceback",
+            ):
+                assert secret not in output

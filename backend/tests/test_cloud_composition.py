@@ -15,9 +15,11 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 import app as app_module
+from analysis_fixtures import trusted_snapshot
 from services.auth.browser import configure_browser_sessions
 from services.auth.sessions import COOKIE_NAME, BrowserSessionRepository, SessionPolicy, csrf_token
 from services.cloud import composition
+from services.runtime import capabilities
 from services.cloud.composition import (
     STATE_KEYS,
     CloudStorageMisconfigured,
@@ -222,7 +224,48 @@ def _browser(repo, owner):
 
 
 def _lesson_payload():
-    return {"lesson": ai_tests._lesson().model_dump(mode="json")}
+    return {"lesson": trusted_snapshot(ai_tests._lesson(), f"cloud:{OWNER_A}")}
+
+
+def test_capabilities_uses_browser_session_identity(cloud_db, clean_app, monkeypatch):
+    dsn = cloud_db.runtime()
+    cloud_db.execute(
+        "INSERT INTO cloud_users (user_id, created_at) VALUES (%s, %s), (%s, %s)",
+        (OWNER_A, NOW, OWNER_B, NOW),
+    )
+    monkeypatch.setenv("LANGUAGE_AI_DEPLOYMENT_MODE", "cloud")
+    monkeypatch.delenv("CLOUD_STORAGE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("CLOUD_MEDIA_ROOT", raising=False)
+    monkeypatch.setattr(app_module, "AZURE_KEY", "synthetic-configured-key")
+    sessions = BrowserSessionRepository(dsn)
+    configure_browser_sessions(clean_app, sessions, SessionPolicy(ORIGIN))
+
+    client_a, _ = _browser(sessions, OWNER_A)
+    client_b, _ = _browser(sessions, OWNER_B)
+    reports = []
+    for client, owner in ((client_a, OWNER_A), (client_b, OWNER_B)):
+        response = client.get("/api/capabilities")
+        assert response.status_code == 200
+        assert response.headers["X-Authenticated-User"] == owner
+        assert response.headers["Cache-Control"] == "private, no-store"
+        report = response.json()
+        assert report["deployment_mode"] == "cloud"
+        assert report["capabilities"][capabilities.AZURE_ASSESSMENT] == {
+            "group": capabilities.PROVIDERS,
+            "state": "unavailable",
+            "reason": "disabled_by_profile",
+        }
+        reports.append(report)
+    assert reports[0] == reports[1]
+
+    sessions.revoke(client_a.cookies[COOKIE_NAME])
+    rejected = client_a.get("/api/capabilities")
+    assert rejected.status_code == 401
+    assert rejected.json()["detail"]["code"] == "authentication_invalid"
+    assert "X-Authenticated-User" not in rejected.headers
+    still_authenticated = client_b.get("/api/capabilities")
+    assert still_authenticated.status_code == 200
+    assert still_authenticated.headers["X-Authenticated-User"] == OWNER_B
 
 
 def test_http_routes_use_composed_storage_and_isolate_owners(cloud_db, media_root, clean_app, monkeypatch):
@@ -300,7 +343,7 @@ def test_media_provenance_save_works_with_least_privilege_runtime_role(
     sessions = BrowserSessionRepository(dsn)
     configure_browser_sessions(clean_app, sessions, SessionPolicy(ORIGIN))
     client, headers = _browser(sessions, OWNER_A)
-    lesson = study_tests._lesson().model_dump(mode="json")
+    lesson = trusted_snapshot(study_tests._lesson(), f"cloud:{OWNER_A}")
     item_id = client.post("/api/library/items", json={"lesson": lesson}, headers=headers).json()["id"]
     body = {"items": [study_tests._media(OWNER_A, item_id).model_dump(mode="json")]}
 
