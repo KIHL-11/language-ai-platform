@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections import Counter
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -44,6 +45,16 @@ UA = (
 )
 
 logger = logging.getLogger(__name__)
+subtitle_review_logger = logger.getChild("subtitle_review")
+
+# Log vocabulary only. Reconstruction remains the authority for rejection.
+_SUBTITLE_REVIEW_FLAGS = (
+    "ambiguous_revision",
+    "non_monotonic_timing",
+    "invalid_utterance_timing",
+    "excessive_utterance_duration",
+    "adjacent_card_carryover",
+)
 
 
 class _DiscardYtDlpLogs:
@@ -149,8 +160,28 @@ def _valid_caption_range(start: float, end: float) -> bool:
     ) and 0 <= start < end
 
 
+def _subtitle_track_kind(info: dict, tag: str, track: dict) -> str:
+    matched_kinds = []
+    url = track.get("url")
+    for kind, field in (("manual", "subtitles"), ("automatic", "automatic_captions")):
+        catalog = info.get(field)
+        formats = catalog.get(tag) if isinstance(catalog, dict) else None
+        if isinstance(formats, (list, tuple)) and any(
+            candidate is track or (
+                isinstance(candidate, dict)
+                and isinstance(url, str)
+                and bool(url)
+                and candidate.get("url") == url
+                and candidate.get("ext") == track["ext"]
+            )
+            for candidate in formats
+        ):
+            matched_kinds.append(kind)
+    return matched_kinds[0] if len(matched_kinds) == 1 else "unknown"
+
+
 def _subtitle_first_transcript(
-    info: dict, video_id: str, languages: list[str]
+    info: dict, video_id: str, languages: list[str], review_counts: Counter[str]
 ) -> tuple[dict | None, str]:
     tracks = info.get("requested_subtitles")
     title = info.get("title") or ""
@@ -188,6 +219,11 @@ def _subtitle_first_transcript(
                 transcript = reconstruct_caption_transcript(windows)
                 if transcript.requires_review:
                     reason = "requires_review"
+                    review_counts["rejected_tracks"] += 1
+                    review_counts[_subtitle_track_kind(info, tag, track)] += 1
+                    review_counts.update(
+                        flag for flag in _SUBTITLE_REVIEW_FLAGS if flag in transcript.quality_flags
+                    )
                     continue
                 rows = transcript.utterances
                 if not rows or any(
@@ -296,6 +332,7 @@ def extract_media(
         "fragment_retries": 0,
     }
     if subtitle_first:
+        review_counts: Counter[str] = Counter()
         try:
             try:
                 with YoutubeDL(subtitle_options) as downloader:
@@ -305,7 +342,7 @@ def extract_media(
             else:
                 try:
                     result, reason = _subtitle_first_transcript(
-                        subtitle_info, video_id, subtitle_languages
+                        subtitle_info, video_id, subtitle_languages, review_counts
                     )
                 except Exception:
                     reason = "invalid_track"
@@ -315,6 +352,18 @@ def extract_media(
             logger.warning("yt-dlp phase=subtitle_first reason=%s", reason)
         finally:
             _cleanup_job_files(video_id)
+            if review_counts["rejected_tracks"]:
+                subtitle_review_logger.warning(
+                    "yt-dlp phase=subtitle_first_review language_match=matched rejected_tracks=%d "
+                    "manual=%d automatic=%d unknown=%d ambiguous_revision=%d "
+                    "non_monotonic_timing=%d invalid_utterance_timing=%d "
+                    "excessive_utterance_duration=%d adjacent_card_carryover=%d",
+                    review_counts["rejected_tracks"],
+                    review_counts["manual"],
+                    review_counts["automatic"],
+                    review_counts["unknown"],
+                    *(review_counts[flag] for flag in _SUBTITLE_REVIEW_FLAGS),
+                )
         capabilities.ensure_installed(capabilities.FFMPEG)
     else:
         try:
