@@ -9,7 +9,11 @@ on:
     branches: [main]
     paths:
       - 'backend/**'
+      # every script this workflow runs (A2-6)
       - '.github/scripts/core_runtime_acceptance.py'
+      - '.github/scripts/audit_skips.py'
+      - '.github/scripts/audit_core_selection.py'
+      - '.github/scripts/require_postgres.py'
       - '.github/workflows/core-runtime-acceptance.yml'
   workflow_dispatch:
 permissions:
