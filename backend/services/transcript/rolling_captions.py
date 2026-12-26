@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 
@@ -328,12 +329,38 @@ def reconcile_caption_lines(
     return output, tuple(decisions), ("ambiguous_revision",) if ambiguous else ()
 
 
-def reconstruct_caption_windows(windows: list[CaptionWindow]) -> CaptionReconstruction:
+def _has_ordered_cue_tokens(window: CaptionWindow) -> bool:
+    return (
+        math.isfinite(window.start)
+        and math.isfinite(window.end)
+        and 0 <= window.start < window.end
+        and any(_is_lexical(token) for token in window.tokens)
+        and all(
+            window.start <= token.start <= token.end <= window.end
+            for token in window.tokens
+        )
+        and all(
+            previous.end <= current.start
+            for previous, current in zip(window.tokens, window.tokens[1:])
+        )
+    )
+
+
+def reconstruct_caption_windows(
+    windows: list[CaptionWindow], *, preserve_separated_cues: bool = False
+) -> CaptionReconstruction:
     emitted: list[TranscriptToken] = []
     decisions: list[ReconstructionDecision] = []
     flags: set[str] = set()
     previous: CaptionWindow | None = None
-    for window in sorted(windows, key=lambda value: (value.start, value.end)):
+    ordered = sorted(windows, key=lambda value: (value.start, value.end))
+    preserve_separated_cues = preserve_separated_cues and ordered == windows
+    prior_end = 0.0
+    for window in ordered:
+        # An earlier, longer cue can overlap the incoming cue even if the
+        # immediately preceding cue has already ended.
+        separated = prior_end < window.start
+        prior_end = max(prior_end, window.end)
         incoming = list(window.tokens) or timed_text_tokens(
             window.text,
             window.start,
@@ -354,6 +381,11 @@ def reconstruct_caption_windows(windows: list[CaptionWindow]) -> CaptionReconstr
                 or 0 <= window.start - previous.end <= REVISION_ADJACENCY_SECONDS
             )
         )
+        if (
+            related and preserve_separated_cues and separated and previous is not None
+            and _has_ordered_cue_tokens(previous) and _has_ordered_cue_tokens(window)
+        ):
+            related = False
         emitted, decision, uncertain = _reconcile(
             emitted,
             incoming,
@@ -383,9 +415,9 @@ def caption_windows_to_utterances(
 
 
 def reconstruct_caption_transcript(
-    windows: list[CaptionWindow], *, offset: float = 0.0
+    windows: list[CaptionWindow], *, offset: float = 0.0, preserve_separated_cues: bool = False
 ) -> CaptionTranscript:
-    reconstruction = reconstruct_caption_windows(windows)
+    reconstruction = reconstruct_caption_windows(windows, preserve_separated_cues=preserve_separated_cues)
     utterances = tokens_to_utterances(list(reconstruction.tokens), offset=offset)
     flags = set(reconstruction.quality_flags)
     for utterance in utterances:

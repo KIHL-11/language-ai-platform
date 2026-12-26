@@ -216,11 +216,14 @@ def _subtitle_first_transcript(
                 if any(not _valid_caption_range(window.start, window.end) for window in windows):
                     reason = "invalid_timing"
                     continue
-                transcript = reconstruct_caption_transcript(windows)
+                kind = _subtitle_track_kind(info, tag, track)
+                transcript = reconstruct_caption_transcript(
+                    windows, preserve_separated_cues=kind == "manual"
+                )
                 if transcript.requires_review:
                     reason = "requires_review"
                     review_counts["rejected_tracks"] += 1
-                    review_counts[_subtitle_track_kind(info, tag, track)] += 1
+                    review_counts[kind] += 1
                     review_counts.update(
                         flag for flag in _SUBTITLE_REVIEW_FLAGS if flag in transcript.quality_flags
                     )
