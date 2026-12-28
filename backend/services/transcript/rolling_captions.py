@@ -25,6 +25,7 @@ class CaptionWindow:
     window_id: int | None = None
     quality_flags: tuple[str, ...] = ()
     line_decisions: tuple["ReconstructionDecision", ...] = ()
+    has_inline_timestamps: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,6 +347,88 @@ def _has_ordered_cue_tokens(window: CaptionWindow) -> bool:
     )
 
 
+def _has_reconciled_lines(window: CaptionWindow) -> bool:
+    return any(
+        decision.action != "append" for decision in window.line_decisions
+    )
+
+
+def _relax_manual_line_ambiguity(window: CaptionWindow) -> CaptionWindow:
+    """Lines of one cue without inline anchors are shown together, not revised.
+
+    Keep the ambiguity only when a later line repeats more than half of its own
+    words from earlier lines, which still looks like a restated revision.
+    """
+    if window.has_inline_timestamps or not any(
+        decision.action == "preserve_ambiguous_content" for decision in window.line_decisions
+    ):
+        return window
+    lexical_per_line: dict[int | None, int] = {}
+    for token in window.tokens:
+        if _is_lexical(token):
+            lexical_per_line[token.source_line] = lexical_per_line.get(token.source_line, 0) + 1
+    decisions = list(window.line_decisions)
+    relaxed: set[int] = set()
+    for line, decision in enumerate(decisions):
+        if (
+            decision.action == "preserve_ambiguous_content"
+            and decision.matched_lexical_tokens * 2 <= lexical_per_line.get(line, 0)
+        ):
+            decisions[line] = replace(
+                decision, action="append", reason="manual cue lines share few words"
+            )
+            relaxed.add(line)
+    if not relaxed:
+        return window
+    tokens = tuple(
+        replace(token, ambiguous=False) if token.source_line in relaxed else token
+        for token in window.tokens
+    )
+    still_ambiguous = any(
+        decision.action == "preserve_ambiguous_content" for decision in decisions
+    )
+    flags = tuple(
+        flag for flag in window.quality_flags
+        if still_ambiguous or flag != "ambiguous_revision"
+    )
+    return replace(window, tokens=tokens, line_decisions=tuple(decisions), quality_flags=flags)
+
+
+def _repair_estimated_line_restart(window: CaptionWindow) -> CaptionWindow:
+    tokens = window.tokens
+    if (
+        window.has_inline_timestamps
+        or not (math.isfinite(window.start) and math.isfinite(window.end))
+        or not 0 <= window.start < window.end
+        or any(token.timing_source != "estimated" for token in tokens)
+        or any(
+            decision.action not in {"append", "preserve_ambiguous_content"}
+            for decision in window.line_decisions
+        )
+        or not any(
+            previous.source_line != current.source_line and previous.end > current.start
+            for previous, current in zip(tokens, tokens[1:])
+        )
+    ):
+        return window
+
+    lexical_count = sum(_is_lexical(token) for token in tokens)
+    if not lexical_count:
+        return window
+    position = 0
+    boundary = window.start
+    output = []
+    for token in tokens:
+        start = boundary
+        if _is_lexical(token):
+            position += 1
+            boundary = window.end if position == lexical_count else (
+                window.start + (window.end - window.start) * position / lexical_count
+            )
+        output.append(replace(token, start=start, end=boundary))
+    return replace(window, tokens=tuple(output))
+
+
 def reconstruct_caption_windows(
     windows: list[CaptionWindow], *, preserve_separated_cues: bool = False
 ) -> CaptionReconstruction:
@@ -356,10 +439,16 @@ def reconstruct_caption_windows(
     ordered = sorted(windows, key=lambda value: (value.start, value.end))
     preserve_separated_cues = preserve_separated_cues and ordered == windows
     prior_end = 0.0
-    for window in ordered:
+    for index, window in enumerate(ordered):
         # An earlier, longer cue can overlap the incoming cue even if the
         # immediately preceding cue has already ended.
         separated = prior_end < window.start
+        touching = prior_end == window.start
+        if (
+            preserve_separated_cues and prior_end <= window.start
+            and (index + 1 == len(ordered) or window.end <= ordered[index + 1].start)
+        ):
+            window = _repair_estimated_line_restart(_relax_manual_line_ambiguity(window))
         prior_end = max(prior_end, window.end)
         incoming = list(window.tokens) or timed_text_tokens(
             window.text,
@@ -382,7 +471,15 @@ def reconstruct_caption_windows(
             )
         )
         if (
-            related and preserve_separated_cues and separated and previous is not None
+            related and preserve_separated_cues and previous is not None
+            and (
+                separated or (
+                    touching and not any(
+                        cue.has_inline_timestamps or _has_reconciled_lines(cue)
+                        for cue in (previous, window)
+                    )
+                )
+            )
             and _has_ordered_cue_tokens(previous) and _has_ordered_cue_tokens(window)
         ):
             related = False
