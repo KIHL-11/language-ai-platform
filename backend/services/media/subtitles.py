@@ -142,6 +142,7 @@ def parse_vtt_windows(path: str | Path) -> list[CaptionWindow]:
                     window_id=window_id,
                     quality_flags=quality_flags,
                     line_decisions=line_decisions,
+                    has_inline_timestamps=any(anchor is not None for anchor in line_anchors),
                 )
             )
     return windows

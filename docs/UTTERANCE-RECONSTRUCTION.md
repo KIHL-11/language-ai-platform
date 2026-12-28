@@ -49,6 +49,36 @@ diagnostic, not a rejection. A critical subtitle result uses the existing local
 Whisper path once; it does not add a remote provider or repeat media download.
 Long text is never split only to satisfy the duration guide.
 
+### Manual subtitle cues
+
+Only verified manual tracks on the subtitle-first path use the stricter cue
+handling; automatic, unknown and mixed provenance keep the legacy behavior, and
+the quality gate is unchanged. For a manual cue that is in file order, does not
+overlap the previous or next cue, and has no inline timestamps:
+
+- an estimated line restart (each line timed from the cue start) is
+  redistributed across the cue so later lines no longer run backwards;
+- a touching or separated neighbor is not treated as a rolling revision unless
+  one side has inline timestamps or reconciled lines;
+- the lines of one cue are shown together, so a later line that shares at most
+  half of its own words with earlier lines is appended instead of being flagged
+  `ambiguous_revision`. Sharing more than half still flags it, as do exact
+  suffix/prefix folds, which keep the legacy deduplication.
+
+Known limitations:
+
+- A cue nested inside an earlier, longer cue cannot be put into one reading
+  order. One reviewed manual track opens with a 5 s two-line cue that fully
+  contains a 1.24 s cue starting at 1.967 s, 3.033 s before the outer cue ends;
+  the two overlap for the inner cue's whole 1.24 s. It still raises
+  `non_monotonic_timing` and requires review, which is the intended result.
+- The one-half threshold is a heuristic. Both ambiguities observed in that
+  track sat exactly at one half, so a stricter rule would not clear them, and a
+  looser one could append a genuinely revised line as repeated text.
+- The diagnosis that those shared words were short German function words relied
+  on an approximate, hand-written word list. The rule itself counts shared
+  words only and does not depend on word classes.
+
 The regression fixture
 `backend/tests/fixtures/easy_german_screenshot_pattern.vtt` is deliberately
 labelled as a sanitized reconstruction of the reported screenshot structure.
