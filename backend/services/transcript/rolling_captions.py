@@ -436,6 +436,7 @@ def reconstruct_caption_windows(
     decisions: list[ReconstructionDecision] = []
     flags: set[str] = set()
     previous: CaptionWindow | None = None
+    previous_isolated = False
     ordered = sorted(windows, key=lambda value: (value.start, value.end))
     preserve_separated_cues = preserve_separated_cues and ordered == windows
     prior_end = 0.0
@@ -444,10 +445,11 @@ def reconstruct_caption_windows(
         # immediately preceding cue has already ended.
         separated = prior_end < window.start
         touching = prior_end == window.start
-        if (
-            preserve_separated_cues and prior_end <= window.start
-            and (index + 1 == len(ordered) or window.end <= ordered[index + 1].start)
-        ):
+        # Neither an earlier cue nor the next cue overlaps this one.
+        isolated = preserve_separated_cues and prior_end <= window.start and (
+            index + 1 == len(ordered) or window.end <= ordered[index + 1].start
+        )
+        if isolated:
             window = _repair_estimated_line_restart(_relax_manual_line_ambiguity(window))
         prior_end = max(prior_end, window.end)
         incoming = list(window.tokens) or timed_text_tokens(
@@ -461,7 +463,7 @@ def reconstruct_caption_windows(
         flags.update(window.quality_flags)
         decisions.extend(window.line_decisions)
         if not incoming:
-            previous = window
+            previous, previous_isolated = window, isolated
             continue
         related = bool(
             previous
@@ -474,7 +476,7 @@ def reconstruct_caption_windows(
             related and preserve_separated_cues and previous is not None
             and (
                 separated or (
-                    touching and not any(
+                    touching and previous_isolated and isolated and not any(
                         cue.has_inline_timestamps or _has_reconciled_lines(cue)
                         for cue in (previous, window)
                     )
@@ -492,7 +494,7 @@ def reconstruct_caption_windows(
         decisions.append(decision)
         if uncertain:
             flags.add("ambiguous_revision")
-        previous = window
+        previous, previous_isolated = window, isolated
     if any(token.timing_source == "estimated" for token in emitted):
         flags.add("estimated_timing")
     lexical = [token for token in emitted if _is_lexical(token)]

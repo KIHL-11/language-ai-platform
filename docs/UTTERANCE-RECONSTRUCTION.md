@@ -68,9 +68,10 @@ overlap the previous or next cue, and has no inline timestamps:
 Known limitations:
 
 - A cue nested inside an earlier, longer cue cannot be put into one reading
-  order. One reviewed manual track opens with a 1.24 s cue nested 3.03 s into a
-  5 s two-line cue; it still raises `non_monotonic_timing` and requires review,
-  which is the intended result.
+  order. One reviewed manual track opens with a 5 s two-line cue that fully
+  contains a 1.24 s cue starting at 1.967 s, 3.033 s before the outer cue ends;
+  the two overlap for the inner cue's whole 1.24 s. It still raises
+  `non_monotonic_timing` and requires review, which is the intended result.
 - The one-half threshold is a heuristic. Both ambiguities observed in that
   track sat exactly at one half, so a stricter rule would not clear them, and a
   looser one could append a genuinely revised line as repeated text.

@@ -225,7 +225,8 @@ def _sample3_replica(include_nested_opening):
     cue whose lines share one short function word and one content word in two
     runs (both lines end a sentence), and a touching chain whose middle cue
     shares two function words in one run across a wrapped sentence. The opening
-    optionally keeps a 1.24 s cue nested 3.03 s inside a 5 s two-line cue.
+    optionally keeps a 1.24 s cue that starts at 1.967 s inside a 5 s two-line
+    cue (3.033 s before it ends), so the whole inner cue overlaps the outer one.
     """
     words = _pseudo_words()
     two_line = "und _ die _.\n_ _ _ _."
@@ -371,3 +372,33 @@ def test_overlapping_cue_is_not_relaxed(tmp_path):
 
     assert residuals[0] == 1
     assert transcript.requires_review
+
+
+@pytest.mark.parametrize("layout", ["next_cue_overlaps", "previous_cue_overlaps"])
+def test_touching_reset_requires_both_cues_free_of_other_overlaps(tmp_path, layout):
+    # A and B touch, but one of them also overlaps another cue, so the pair is
+    # not strictly separated and must keep the legacy deduplication.
+    first = (0.0, 1.0, "Eins zwei drei.")
+    second = (1.0, 3.0, "zwei drei vier.")
+    if layout == "next_cue_overlaps":
+        cues = (first, second, (2.0, 4.0, "Fünf sechs sieben."))
+    else:
+        cues = ((0.0, 0.5, "Andere Worte hier."), (0.4, 1.0, first[2]), second)
+    windows = _parse(tmp_path, *cues)
+    assert all(d.action == "append" for w in windows for d in w.line_decisions)
+    reconstruct = extractor.reconstruct_caption_transcript
+
+    preserved = reconstruct(windows, preserve_separated_cues=True)
+
+    assert preserved == reconstruct(windows)
+    assert "append_novel_suffix" in [d.action for d in preserved.reconstruction.decisions]
+
+
+def test_touching_reset_still_applies_to_isolated_cues(tmp_path):
+    windows = _parse(tmp_path, (0.0, 1.0, "Eins zwei drei."), (1.0, 3.0, "zwei drei vier."), (3.2, 4.0, "Fünf."))
+    reconstruct = extractor.reconstruct_caption_transcript
+
+    preserved = reconstruct(windows, preserve_separated_cues=True)
+
+    assert "append_novel_suffix" in [d.action for d in reconstruct(windows).reconstruction.decisions]
+    assert "append_novel_suffix" not in [d.action for d in preserved.reconstruction.decisions]
