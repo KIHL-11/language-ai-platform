@@ -30,6 +30,11 @@ _yt_dlp = LazyExports(
         "YoutubeDL": ("yt_dlp", "YoutubeDL"),
         "DownloadError": ("yt_dlp.utils", "DownloadError"),
         "download_range_func": ("yt_dlp.utils", "download_range_func"),
+        "YoutubeDLError": ("yt_dlp.utils", "YoutubeDLError"),
+        "ExtractorError": ("yt_dlp.utils", "ExtractorError"),
+        "GeoRestrictedError": ("yt_dlp.utils", "GeoRestrictedError"),
+        "HTTPError": ("yt_dlp.networking.exceptions", "HTTPError"),
+        "TransportError": ("yt_dlp.networking.exceptions", "TransportError"),
     },
 )
 __getattr__ = _yt_dlp.__getattr__
@@ -46,6 +51,7 @@ UA = (
 
 logger = logging.getLogger(__name__)
 subtitle_review_logger = logger.getChild("subtitle_review")
+subtitle_first_failure_logger = logger.getChild("subtitle_first_failure")
 
 # Log vocabulary only. Reconstruction remains the authority for rejection.
 _SUBTITLE_REVIEW_FLAGS = (
@@ -55,6 +61,75 @@ _SUBTITLE_REVIEW_FLAGS = (
     "excessive_utterance_duration",
     "adjacent_card_carryover",
 )
+
+
+# Log vocabulary only: the subtitle_first failure line never carries upstream text.
+_SUBTITLE_FIRST_FAILURE_CAUSES = (
+    "geo_blocked", "http_403", "http_429", "http_error", "network_error",
+    "no_formats", "rate_limited", "age_restricted", "private_video",
+    "login_required", "video_unavailable", "extractor_error", "unknown",
+    "internal_error",
+)
+# yt-dlp's fixed no-format messages (YoutubeDL.process_video_result, raise_no_formats).
+_NO_FORMATS_MESSAGES = (
+    "requested format is not available", "no video formats found", "this video is drm protected",
+)
+# Only where yt-dlp offers no type. yt-dlp forces hl=en, so YouTube reasons are English.
+# Private before login: private reasons also say "sign in".
+_FAILURE_MESSAGE_PATTERNS = (
+    ("rate_limited", ("content isn't available, try again later", "rate-limited by youtube")),
+    ("age_restricted", ("confirm your age", "age-restricted", "inappropriate for some users")),
+    ("private_video", ("private video", "this video is private")),
+    ("login_required", ("not a bot", "sign in", "registered users", "join this channel")),
+    ("video_unavailable", ("video unavailable", "not available", "has been removed", "does not exist",
+                           "no longer available", "premieres in", "live event will begin")),
+)
+
+
+def _wrapped_exception(error: BaseException) -> BaseException | None:
+    exc_info = getattr(error, "exc_info", None)
+    return exc_info[1] if isinstance(exc_info, tuple) and len(exc_info) > 1 else None
+
+
+def _subtitle_first_failure_cause(error: BaseException) -> tuple[str, int, int]:
+    """Return (cause, http_status, expected): fixed labels and integers only."""
+    try:
+        YoutubeDLError, ExtractorError, GeoRestrictedError, HTTPError, TransportError = (
+            _yt_dlp.get(name) for name in
+            ("YoutubeDLError", "ExtractorError", "GeoRestrictedError", "HTTPError", "TransportError")
+        )
+    except ImportError:
+        return "unknown", 0, 0
+    if not isinstance(error, YoutubeDLError):
+        return "internal_error", 0, 0
+    # DownloadError(msg, exc_info) carries the original ExtractorError in exc_info[1].
+    current = error
+    for _ in range(4):
+        if current is None or isinstance(current, ExtractorError):
+            break
+        current = _wrapped_exception(current)
+    if not isinstance(current, ExtractorError):
+        return "unknown", 0, 0
+    expected = int(bool(getattr(current, "expected", False)))
+    if isinstance(current, GeoRestrictedError):
+        return "geo_blocked", 0, expected
+    causes = (getattr(current, "cause", None), _wrapped_exception(current))
+    for cause in causes:
+        if isinstance(cause, HTTPError):
+            status = cause.status if type(getattr(cause, "status", None)) is int else 0
+            return {403: "http_403", 429: "http_429"}.get(status, "http_error"), status, expected
+    if any(isinstance(cause, TransportError) for cause in causes):
+        return "network_error", 0, expected
+    # orig_msg only: str(error) adds the video ID and a bug-report URL.
+    message = getattr(current, "orig_msg", None)
+    message = (message if isinstance(message, str) else "").replace("\u2019", "'")
+    message = message.replace("\u2018", "'").casefold()
+    if message.startswith(_NO_FORMATS_MESSAGES):
+        return "no_formats", 0, expected
+    for label, patterns in _FAILURE_MESSAGE_PATTERNS:
+        if any(pattern in message for pattern in patterns):
+            return label, 0, expected
+    return "extractor_error", 0, expected
 
 
 class _DiscardYtDlpLogs:
@@ -340,8 +415,9 @@ def extract_media(
             try:
                 with YoutubeDL(subtitle_options) as downloader:
                     subtitle_info = downloader.extract_info(url, download=True)
-            except Exception:
+            except Exception as error:
                 reason = "download_failed"
+                failure = _subtitle_first_failure_cause(error)
             else:
                 try:
                     result, reason = _subtitle_first_transcript(
@@ -353,6 +429,11 @@ def extract_media(
                     if result is not None:
                         return result
             logger.warning("yt-dlp phase=subtitle_first reason=%s", reason)
+            if reason == "download_failed":
+                subtitle_first_failure_logger.warning(
+                    "yt-dlp phase=subtitle_first_failure cause=%s http_status=%d expected=%d",
+                    *failure,
+                )
         finally:
             _cleanup_job_files(video_id)
             if review_counts["rejected_tracks"]:
