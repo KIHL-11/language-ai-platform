@@ -58,7 +58,8 @@ overlap the previous or next cue, and has no inline timestamps:
 
 - an estimated line restart (each line timed from the cue start) is
   redistributed across the cue so later lines no longer run backwards, unless
-  its lines carry different (or partly missing) speaker voice tags;
+  its lines carry different (or partly missing) speaker voice tags or a line is
+  still ambiguous after relaxation;
 - a touching or separated neighbor is not treated as a rolling revision unless
   one side has inline timestamps or reconciled lines;
 - the lines of one cue are shown together, so a later line that shares at most

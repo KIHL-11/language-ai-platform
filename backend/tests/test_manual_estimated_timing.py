@@ -1,12 +1,13 @@
 import pytest
 
 from services.media import extractor
-from test_manual_caption_cues import _parse, _pseudo_words, _set_manual_vtt, _vtt_seconds, lesson_rows
+from test_manual_caption_cues import _cue_text, _parse, _pseudo_words, _set_manual_vtt, _vtt_seconds, lesson_rows
 from test_subtitle_first import request_lesson
 from test_subtitle_review_diagnostics import pipeline, subtitle_catalog  # noqa: F401
 
 # Estimated line restarts are redistributed inside one isolated manual cue
-# (#135). These cases pin the same-speaker guard and the remaining edges.
+# (#135). These cases pin the same-speaker and unambiguous-append guards and
+# the remaining edges.
 
 
 def _words(transcript):
@@ -73,6 +74,44 @@ def test_same_speaker_restart_lesson_keeps_cue_bounds(subtitle_catalog):
     assert events == ["subtitles"]
     assert rows[0][1] == 1.0 and rows[-1][2] == 4.0
     assert [row[1] for row in rows] == sorted(row[1] for row in rows)
+
+
+def _threshold_cues(layout):
+    text = _cue_text(_pseudo_words(), layout)
+    return (0.0, 2.0, "und erste die zeile."), (2.2, 4.2, text), (4.4, 6.4, "und letzte die zeile.")
+
+
+@pytest.mark.parametrize(("layout", "ambiguous"), [
+    # exactly half of the later line is shared: relaxed to append, redistributed
+    ("der _ _ haus _ _.\nder _ haus _.", False),
+    # more than half is shared: still ambiguous, legacy timing kept
+    ("der _ _ haus _ und _.\nder _ haus und _.", True),
+])
+def test_ambiguous_line_blocks_redistribution(tmp_path, layout, ambiguous):
+    windows = _parse(tmp_path, *_threshold_cues(layout))
+    assert windows[1].line_decisions[1].action == "preserve_ambiguous_content"
+
+    transcript = _manual(windows)
+    cue = [t for t in _words(transcript) if t.source_window == windows[1].window_id]
+
+    starts = [token.start for token in cue]
+    assert (starts == sorted(starts)) is not ambiguous
+    assert cue[0].start == 2.2 and cue[-1].end == 4.2
+    assert ("ambiguous_revision" in transcript.quality_flags) is ambiguous
+    assert transcript.requires_review is ambiguous
+
+
+@pytest.mark.parametrize(("layout", "source"), [
+    ("der _ _ haus _ _.\nder _ haus _.", "subtitles"),
+    ("der _ _ haus _ und _.\nder _ haus und _.", "whisper"),
+])
+def test_ambiguous_line_lesson_still_fails_review(subtitle_catalog, layout, source):
+    events = _set_manual_vtt(subtitle_catalog, "manual", _vtt_seconds(*_threshold_cues(layout)))
+
+    response = request_lesson(subtitle_first=True, source_language="de")
+
+    assert response.status_code == 200 and response.json()["source"] == source
+    assert events == (["subtitles"] if source == "subtitles" else ["subtitles", "ffmpeg", "media", ("whisper", "de")])
 
 
 @pytest.mark.parametrize(("second", "repaired"), [
