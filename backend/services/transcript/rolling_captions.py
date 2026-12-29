@@ -405,6 +405,7 @@ def _repair_estimated_line_restart(window: CaptionWindow) -> CaptionWindow:
             decision.action not in {"append", "preserve_ambiguous_content"}
             for decision in window.line_decisions
         )
+        or len({token.speaker for token in tokens}) > 1
         or not any(
             previous.source_line != current.source_line and previous.end > current.start
             for previous, current in zip(tokens, tokens[1:])
