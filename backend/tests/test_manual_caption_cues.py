@@ -339,7 +339,7 @@ def test_line_relaxation_threshold(tmp_path, layout, relaxed):
 
     residuals, transcript = _residuals(windows)
 
-    assert residuals == ((0, 0, 0, 0) if relaxed else (1, 0, 0, 0))
+    assert residuals == ((0, 0, 0, 0) if relaxed else (1, 1, 1, 0))
     assert ("ambiguous_revision" in transcript.quality_flags) is not relaxed
     assert transcript.requires_review is not relaxed
 

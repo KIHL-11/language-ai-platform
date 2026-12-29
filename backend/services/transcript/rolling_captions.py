@@ -401,10 +401,8 @@ def _repair_estimated_line_restart(window: CaptionWindow) -> CaptionWindow:
         or not (math.isfinite(window.start) and math.isfinite(window.end))
         or not 0 <= window.start < window.end
         or any(token.timing_source != "estimated" for token in tokens)
-        or any(
-            decision.action not in {"append", "preserve_ambiguous_content"}
-            for decision in window.line_decisions
-        )
+        or any(decision.action != "append" for decision in window.line_decisions)
+        or len({token.speaker for token in tokens}) > 1
         or not any(
             previous.source_line != current.source_line and previous.end > current.start
             for previous, current in zip(tokens, tokens[1:])
