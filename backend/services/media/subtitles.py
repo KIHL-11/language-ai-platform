@@ -20,7 +20,7 @@ def get_subtitle_languages(source_language: str) -> list[str]:
     if source_language == "en":
         return ["en", "en-US", "en-GB", "en-orig"]
     if source_language == "de":
-        return ["de", "de-DE", "de-orig", "deu"]
+        return ["de", "de-DE", "de-orig"]
     raise ValueError(f"Unsupported source language: {source_language}")
 
 
