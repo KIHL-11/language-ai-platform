@@ -283,12 +283,26 @@ describe('DictionaryPanel', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  it('closes safely when scrolling moves context or the word anchor disappears', async () => {
+  it('follows its word through scrolling, closes once the word scrolls out of view, or when it disappears', async () => {
     const anchor = createAnchor()
     const onClose = vi.fn()
     const { rerender } = render(<DictionaryPanel selection={{ word: 'Sentence', sentence: 'Sentence 2.', language: 'en' }} anchor={anchor} onClose={onClose} />)
     await screen.findByRole('heading', { name: 'sentence' })
+    // A scroll that keeps the word visible (user or programmatic) repositions instead of closing.
+    vi.mocked(anchor.getBoundingClientRect).mockReturnValue({
+      top: 200, right: 160, bottom: 224, left: 100, width: 60, height: 24, x: 100, y: 200, toJSON: () => ({}),
+    })
     document.dispatchEvent(new Event('scroll'))
+    await waitFor(() => expect(screen.getByLabelText('Contextual dictionary').style.top).toBe('232px'))
+    expect(onClose).not.toHaveBeenCalled()
+    // Once the word has scrolled out of view and scrolling settles, the popover closes.
+    vi.mocked(anchor.getBoundingClientRect).mockReturnValue({
+      top: -300, right: 160, bottom: -276, left: 100, width: 60, height: 24, x: 100, y: -300, toJSON: () => ({}),
+    })
+    document.dispatchEvent(new Event('scroll'))
+    await waitFor(() => expect(screen.getByLabelText('Contextual dictionary')).toHaveAttribute('data-anchor-hidden', 'true'))
+    expect(onClose).not.toHaveBeenCalled()
+    document.dispatchEvent(new Event('scrollend'))
     expect(onClose).toHaveBeenCalledOnce()
 
     onClose.mockClear()
