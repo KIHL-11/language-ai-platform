@@ -112,6 +112,33 @@ def test_subtitle_first_builds_lesson_without_audio(pipeline, tmp_path, language
     assert not list(tmp_path.glob("*.mp3"))
 
 
+def test_subtitle_first_uses_manual_deu_track(pipeline, monkeypatch, caplog):
+    # yt-dlp's ZDF extractor tags German manual subtitles as "deu".
+    scenario, events, _ = pipeline
+    track = {"ext": "vtt", "url": "https://media.invalid/subtitles.vtt"}
+    downloader = extractor.YoutubeDL
+
+    class ZdfDownloader(downloader):
+        def extract_info(self, url, download):
+            # Like yt-dlp, only request tracks whose tag is in subtitleslangs.
+            requested = "deu" in self.options.get("subtitleslangs", [])
+            scenario.update(tracks={"deu": track} if requested else {},
+                            files={"deu": VTT} if requested else {})
+            info = super().extract_info(url, download)
+            return {**info, "subtitles": {"deu": [track]}, "automatic_captions": {}}
+
+    monkeypatch.setattr(extractor, "YoutubeDL", ZdfDownloader)
+
+    response = request_lesson(subtitle_first=True, source_language="de")
+
+    assert response.status_code == 200
+    lesson = response.json()
+    assert lesson["source"] == "subtitles" and lesson["audio_url"] is None
+    assert [row["text"] for row in lesson["sentences"]] == ["A complete sentence."]
+    assert events == ["subtitles"]
+    assert "missing_track" not in caplog.text
+
+
 def test_subtitle_first_tries_next_eligible_variant(pipeline):
     scenario, events, _ = pipeline
     scenario.update(tracks={"en": {"ext": "vtt"}, "en-GB": {"ext": "vtt"}},

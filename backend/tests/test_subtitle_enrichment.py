@@ -388,6 +388,36 @@ def test_no_matching_track_returns_unavailable_without_yt_dlp_call():
     assert observed == []
 
 
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [
+        (["deu", "de-orig", "de-DE", "de"], "de"),
+        (["deu", "de-orig", "de-DE"], "de-DE"),
+        (["deu", "de-orig"], "de-orig"),
+    ],
+)
+def test_german_enrichment_priority_is_unchanged_when_deu_is_listed(
+    languages, expected
+):
+    observed = []
+    provider = YtDlpSubtitleEnrichmentProvider(
+        ydl_factory=ydl_factory(content=vtt(), observed=observed)
+    )
+    item = candidate(language="de")
+    item.subtitle_tracks = [
+        SubtitleTrackSummary(
+            language=language, has_human=True, has_automatic=False
+        )
+        for language in languages
+    ]
+
+    result = provider.enrich(item, "de")
+
+    assert result.status == "success"
+    assert result.subtitle_kind == "human"
+    assert [call["options"]["subtitleslangs"] for call in observed] == [[expected]]
+
+
 def test_unsafe_subtitle_language_is_rejected_before_creating_files():
     observed = []
     provider = YtDlpSubtitleEnrichmentProvider(

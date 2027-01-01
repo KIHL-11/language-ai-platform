@@ -100,7 +100,7 @@ class SubtitleSuccessThenMediaFailureDownloader:
 
 def test_subtitle_language_priority_supports_english_and_german():
     assert get_subtitle_languages("en") == ["en", "en-US", "en-GB", "en-orig"]
-    assert get_subtitle_languages("de") == ["de", "de-DE", "de-orig"]
+    assert get_subtitle_languages("de") == ["de", "de-DE", "de-orig", "deu"]
 
 
 def test_whisper_model_selection_uses_language_specific_environment(monkeypatch):
