@@ -1,0 +1,11 @@
+# Build tools for the release build (build-release.sh), NOT part of any
+# runtime environment. Exact pins; the hashes are in build-tools.lock.txt
+# (deploy/scripts/compile-locks.sh), installed wheels-only with
+# --require-hashes into a tool venv outside the release:
+#   pip         the installer of the CORE profile (and of every sdist build)
+#   setuptools  the build backend of the one sdist-only package (eng-to-ipa
+#               0.0.2, no pyproject.toml -> setuptools.build_meta:__legacy__),
+#               used with --no-build-isolation so no unpinned build
+#               dependency is ever fetched (A2-2)
+pip==26.3.1
+setuptools==84.2.1

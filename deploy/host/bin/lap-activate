@@ -1,0 +1,110 @@
+#!/bin/bash
+# Activate a VERIFIED release with automatic, re-verified rollback (SEC-07 T0).
+#   lap-activate [--allow-downgrade --reason TEXT] /opt/language-ai/releases/<id>
+# Installed as /usr/local/sbin/lap-activate (root:root 0755) by the bootstrap or
+# `lap-install-host --upgrade-tools`; never run from inside a release (E12).
+# Root never executes code from the release: every check below is a T0 tool,
+# and the only release code that runs before the switch (the runtime preflight)
+# runs as user lap in a sandbox (lap-preflight, F4).
+# 1. the release has a verified record and matches it file by file, venv and
+#    bytecode included (lap-verify-release check, F3);
+# 2. release_index is not below min_release_index, unless --allow-downgrade
+#    with a reason (audited, F7);
+# 3. runtime preflight with the NEW release's code as user lap (refuses a
+#    schema the new code does not approve; migrations are never run by a deploy);
+# 4. the media volume is the expected one (lap-check-media, DEP-03);
+# 5. atomically switch /opt/language-ai/current, restart the service;
+# 6. health check (lap-healthcheck --full) for up to LAP_HEALTH_TIMEOUT seconds;
+# 7. on failure: re-verify the previous release (F5). Verified: switch back,
+#    restart, re-check, exit 1. Not verified: do NOT switch, stop the service
+#    (fail closed: Caddy serves its error page), raise an alert, exit 3.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+umask 022
+sbin=/usr/local/sbin
+verify="$sbin/lap-verify-release"
+# F8: test hooks only when LAP_TEST_MODE=1 AND the root-owned marker exists.
+test_mode() { [ "${LAP_TEST_MODE:-}" = 1 ] && [ -f /etc/language-ai/test-mode ] && [ ! -L /etc/language-ai/test-mode ] && [ "$(stat -c %u /etc/language-ai/test-mode)" = 0 ]; }
+if ! test_mode; then unset LAP_RESTART_CMD LAP_STOP_CMD LAP_MEDIA_CHECK; fi
+
+allow=(); reason=""
+while [ $# -gt 1 ]; do
+  case "$1" in
+    --allow-downgrade) allow=(--allow-downgrade); shift ;;
+    --reason) reason="${2:?--reason needs text}"; shift 2 ;;
+    *) break ;;
+  esac
+done
+new="$(readlink -f "${1:?usage: lap-activate [--allow-downgrade --reason TEXT] <release-dir>}")"
+root=/opt/language-ai
+current="$root/current"
+timeout="${LAP_HEALTH_TIMEOUT:-120}"
+case "$timeout" in ''|*[!0-9]*) echo "LAP_HEALTH_TIMEOUT must be a number" >&2; exit 2 ;; esac
+log() { echo "lap-activate: $*"; }
+alert() { log "ALERT: $*"; logger -p daemon.crit -t lap-activate "$*" 2>/dev/null || true; }
+# A crash-looping bad release can exhaust the unit's start limit
+# (StartLimitBurst); clear it so the rollback restart is not refused.
+restart_service() {
+  if [ -n "${LAP_RESTART_CMD:-}" ]; then "$LAP_RESTART_CMD"; return; fi
+  systemctl reset-failed language-ai 2>/dev/null || true
+  systemctl restart language-ai
+}
+stop_service() {
+  if [ -n "${LAP_STOP_CMD:-}" ]; then "$LAP_STOP_CMD"; return; fi
+  systemctl stop language-ai
+}
+
+out=$("$verify" check "$new" 2>&1) || { log "$out"; log "release is not verified or does not match its verified record; not activating"; exit 1; }
+gate_args=("$new"); [ ${#allow[@]} -gt 0 ] && gate_args+=("${allow[@]}" --reason "$reason")
+out=$("$verify" gate "${gate_args[@]}" 2>&1) || { log "$out"; log "not activating"; exit 1; }
+[ ${#allow[@]} -gt 0 ] && log "downgrade authorized and audited: $reason"
+
+if [ -n "${CLOUD_STORAGE_DATABASE_URL:-}" ]; then
+  if ! out=$(env -i PATH="$PATH" CLOUD_STORAGE_DATABASE_URL="$CLOUD_STORAGE_DATABASE_URL" \
+      CLOUD_STORAGE_MINIMUM_VERSION="${CLOUD_STORAGE_MINIMUM_VERSION:-0014}" ${LAP_TEST_MODE:+LAP_TEST_MODE=$LAP_TEST_MODE} \
+      "$sbin/lap-preflight" "$new" 2>&1); then
+    printf '%s\n' "$out" | tail -5 | sed 's/^/lap-activate: preflight| /'
+    log "runtime preflight refused by the new release; not activating"; exit 1
+  fi
+fi
+
+"${LAP_MEDIA_CHECK:-$sbin/lap-check-media}" \
+  || { log "media volume check failed; not activating"; exit 1; }
+
+previous="$(readlink -f "$current" 2>/dev/null || true)"
+switch_to() { ln -sfn "$1" "$current.next" && mv -T "$current.next" "$current"; }
+healthy() {
+  local deadline=$(( $(date +%s) + timeout ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if LAP_CURRENT="$current" "$sbin/lap-healthcheck" --full >/dev/null 2>&1; then return 0; fi
+    sleep 3
+  done
+  return 1
+}
+
+log "activating $(basename "$new") (previous: ${previous:+$(basename "$previous")})"
+switch_to "$new"
+# A failed restart (e.g. the unit refuses to start) must still reach the
+# rollback below; under set -e it would otherwise exit with current on $new.
+restart_service || log "restart failed for $(basename "$new")"
+if healthy; then
+  ln -sfn "${previous:-$new}" "$root/previous.next" && mv -T "$root/previous.next" "$root/previous"
+  "$verify" record-activation "$new" "${previous:-}" >/dev/null || alert "could not record the activation of $(basename "$new")"
+  log "ACTIVE $(basename "$new")"
+  exit 0
+fi
+
+log "health check failed for $(basename "$new")"
+if [ -z "$previous" ] || [ "$previous" = "$new" ]; then
+  log "no previous release to roll back to"; exit 1
+fi
+if ! out=$("$verify" check "$previous" 2>&1); then
+  log "$out"
+  stop_service || true
+  alert "ROLLBACK REFUSED: previous release $(basename "$previous") failed re-verification; service stopped (fail closed), current left on $(basename "$new")"
+  exit 3
+fi
+switch_to "$previous"
+restart_service || log "restart failed for $(basename "$previous")"
+if healthy; then log "ROLLED BACK to $(basename "$previous")"; else alert "ROLLBACK ALSO UNHEALTHY: page the operator"; fi
+exit 1
