@@ -53,6 +53,10 @@ logger = logging.getLogger(__name__)
 subtitle_review_logger = logger.getChild("subtitle_review")
 subtitle_first_failure_logger = logger.getChild("subtitle_first_failure")
 
+# Tags tried only after every regular candidate. yt-dlp downloads all requested tracks
+# before one is chosen and one failure fails the call, so these get their own request.
+_FALLBACK_SUBTITLE_LANGUAGES = {"de": ["deu"]}  # "deu": yt-dlp's ZDF extractor
+
 # Log vocabulary only. Reconstruction remains the authority for rejection.
 _SUBTITLE_REVIEW_FLAGS = (
     "ambiguous_revision",
@@ -227,6 +231,28 @@ def _select_vtt(paths: list[str], source_language: str) -> str:
             if path.lower().endswith(suffix):
                 return path
     return sorted(paths)[0]
+
+
+def _fallback_subtitle_languages(info: object, source_language: str) -> list[str]:
+    """Return the fallback tags that the metadata already in hand lists."""
+    if not isinstance(info, dict):
+        return []
+    catalogs = [info.get(field) for field in ("subtitles", "automatic_captions")]
+    return [
+        tag for tag in _FALLBACK_SUBTITLE_LANGUAGES.get(source_language, [])
+        if any(isinstance(catalog, dict) and catalog.get(tag) for catalog in catalogs)
+    ]
+
+
+def _clip_transcript(
+    path: str, start: float | None, end: float | None, offset: float
+) -> tuple[list[dict], list[str]]:
+    windows = parse_vtt_windows(path)
+    if start is not None and end is not None:
+        windows = [window for window in windows if window.end > start and window.start < end]
+    transcript = reconstruct_caption_transcript(windows, offset=offset)
+    sentences = [] if transcript.requires_review else list(transcript.utterances)
+    return sentences, list(transcript.quality_flags)
 
 
 def _valid_caption_range(start: float, end: float) -> bool:
@@ -412,22 +438,29 @@ def extract_media(
     if subtitle_first:
         review_counts: Counter[str] = Counter()
         try:
-            try:
-                with YoutubeDL(subtitle_options) as downloader:
-                    subtitle_info = downloader.extract_info(url, download=True)
-            except Exception as error:
-                reason = "download_failed"
-                failure = _subtitle_first_failure_cause(error)
-            else:
+            languages = subtitle_languages
+            while languages:
+                subtitle_info = None
                 try:
-                    result, reason = _subtitle_first_transcript(
-                        subtitle_info, video_id, subtitle_languages, review_counts
-                    )
-                except Exception:
-                    reason = "invalid_track"
+                    with YoutubeDL({**subtitle_options, "subtitleslangs": languages}) as downloader:
+                        subtitle_info = downloader.extract_info(url, download=True)
+                except Exception as error:
+                    reason = "download_failed"
+                    failure = _subtitle_first_failure_cause(error)
                 else:
-                    if result is not None:
-                        return result
+                    try:
+                        result, reason = _subtitle_first_transcript(
+                            subtitle_info, video_id, languages, review_counts
+                        )
+                    except Exception:
+                        reason = "invalid_track"
+                    else:
+                        if result is not None:
+                            return result
+                languages = (
+                    _fallback_subtitle_languages(subtitle_info, source_language)
+                    if languages is subtitle_languages else []
+                )
             logger.warning("yt-dlp phase=subtitle_first reason=%s", reason)
             if reason == "download_failed":
                 subtitle_first_failure_logger.warning(
@@ -450,9 +483,10 @@ def extract_media(
                 )
         capabilities.ensure_installed(capabilities.FFMPEG)
     else:
+        subtitle_info = None
         try:
             with YoutubeDL(subtitle_options) as downloader:
-                downloader.extract_info(url, download=True)
+                subtitle_info = downloader.extract_info(url, download=True)
         except DownloadError:
             logger.warning("yt-dlp phase=subtitle_extraction reason=download_failed")
             _cleanup_job_files(video_id)
@@ -510,14 +544,27 @@ def extract_media(
         transcript_quality_flags: list[str] = []
         vtt_paths = [] if subtitle_first else glob.glob(str(MEDIA / f"{video_id}*.vtt"))
         if vtt_paths:
-            windows = parse_vtt_windows(_select_vtt(vtt_paths, source_language))
-            if start is not None and end is not None:
-                windows = [window for window in windows if window.end > start and window.start < end]
-            transcript = reconstruct_caption_transcript(windows, offset=offset)
-            transcript_quality_flags = list(transcript.quality_flags)
-            sentences = [] if transcript.requires_review else list(transcript.utterances)
+            sentences, transcript_quality_flags = _clip_transcript(
+                _select_vtt(vtt_paths, source_language), start, end, offset
+            )
             if sentences:
                 source = "subtitles"
+
+        # The media is already on disk: this only adds a skip_download subtitle request.
+        if not sentences and not subtitle_first and (
+            languages := _fallback_subtitle_languages(subtitle_info, source_language)
+        ):
+            try:
+                with YoutubeDL({**subtitle_options, "subtitleslangs": languages}) as downloader:
+                    downloader.extract_info(url, download=True)
+                for language in languages:
+                    path = MEDIA / f"{video_id}.{language}.vtt"
+                    if not sentences and path.exists():
+                        sentences, flags = _clip_transcript(str(path), start, end, offset)
+                        if sentences:
+                            source, transcript_quality_flags = "subtitles", flags
+            except Exception:
+                logger.warning("yt-dlp phase=subtitle_extraction reason=fallback_failed")
 
         if not sentences and audio_file:
             sentences = whisper_transcribe(str(MEDIA / audio_file), source_language)
