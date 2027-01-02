@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { listLibraryItems } from '../api/library'
+import { isStudyWorkerConfigured } from '../api/apiBase'
 import { getTargetLanguages, saveSpeakingSuggestion } from '../api/integration'
 import {
   appendSpeakingEvent, createSpeakingSession, executeSpeakingTool,
   finishSpeakingSession, getSpeakingProviders, listSpeakingSessions,
   previewSpeakingContext,
 } from '../api/speaking'
+import { LOCAL_WRITE_DISABLED } from '../api/workerFetch'
+import { LocalStudyDataNotice, StudyWorkerGate } from '../components/StudyWorkerAccess'
 import { getOrCreateLearnerId } from '../session/learnerSession'
 import { createSpeakingProvider, type SpeakingProviderFactory } from '../speaking/providerFactory'
 import { GeminiProviderError } from '../speaking/geminiLiveProvider'
@@ -193,7 +196,7 @@ export default function SpeakingPage({ providerFactory = createSpeakingProvider,
     void providerRef.current.sendText(value); setText('')
   }
 
-  if (curriculum) return <TopicSpeakingCurriculum learnerId={learnerId} onBack={() => setCurriculum(false)} />
+  if (curriculum) return <StudyWorkerGate onBack={() => setCurriculum(false)}><TopicSpeakingCurriculum learnerId={learnerId} onBack={() => setCurriculum(false)} /></StudyWorkerGate>
 
   if ((phase === 'review' || phase === 'detail') && session) return <SessionReview learnerId={learnerId} session={session} onBack={() => { sessionRef.current = null; setSession(null); setPhase('setup'); setConnection('idle'); endingRef.current = false }} />
 
@@ -229,7 +232,7 @@ export default function SpeakingPage({ providerFactory = createSpeakingProvider,
       {mode === 'media' && <label className="min-w-0">Saved media<select aria-label="Saved media" className="block w-full" value={libraryId} onChange={(event) => setLibraryId(event.target.value)}><option value="">Choose media</option>{library.filter((item) => item.source_language === language).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>}
       {mode === 'custom' && <label className="min-w-0 sm:col-span-2">Scenario or goal<input aria-label="Scenario or goal" className="block w-full" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={1000} /></label>}
     </section>
-    <section className="mt-5 bg-white p-6"><h2 className="font-semibold">Target preview</h2>{context?.target_chunks.length ? <ul className="mt-3 space-y-2">{context.target_chunks.map((target) => <li key={target.study_item_id} className="wrap-anywhere"><label><input type="checkbox" checked={(selectedTargets ?? []).includes(target.study_item_id)} onChange={() => setSelectedTargets((values) => (values ?? []).includes(target.study_item_id) ? (values ?? []).filter((id) => id !== target.study_item_id) : [...(values ?? []), target.study_item_id])} /> {target.text}</label></li>)}</ul> : <p className="mt-3">No curated chunks are available yet. You can still start a natural conversation or choose another mode.</p>}</section>
+    <section className="mt-5 bg-white p-6"><h2 className="font-semibold">Target preview</h2><LocalStudyDataNotice>这里的目标表达来自本机旧 Study Bank，不含云端卡片。</LocalStudyDataNotice>{context?.target_chunks.length ? <ul className="mt-3 space-y-2">{context.target_chunks.map((target) => <li key={target.study_item_id} className="wrap-anywhere"><label><input type="checkbox" checked={(selectedTargets ?? []).includes(target.study_item_id)} onChange={() => setSelectedTargets((values) => (values ?? []).includes(target.study_item_id) ? (values ?? []).filter((id) => id !== target.study_item_id) : [...(values ?? []), target.study_item_id])} /> {target.text}</label></li>)}</ul> : <p className="mt-3">No curated chunks are available yet. You can still start a natural conversation or choose another mode.</p>}</section>
     <p className="mt-4 text-sm">{chosen?.configured ? `${chosen.id === 'gemini-live' ? 'Gemini Live' : 'OpenAI Realtime'} configured.` : 'Selected provider is not configured.'} Provider billing, quota, and data-use terms depend on your provider account.</p>
     <label className="mt-3 block"><input type="checkbox" checked={startTextOnly} disabled={!chosen?.capabilities.text_input} onChange={(event) => setStartTextOnly(event.target.checked)} /> Start with Text Input instead of microphone</label>
     <button type="button" disabled={!context || !chosen?.configured || (mode === 'media' && !libraryId)} onClick={() => void start()} className="mt-5 h-12 bg-[#176b5b] px-6 text-white disabled:bg-[#9aaba5]">Start Speaking</button>
@@ -277,7 +280,7 @@ function SessionReview({ learnerId, session, onBack }: { learnerId: string; sess
     <h2 className="mt-6 text-xl font-semibold">Target expressions</h2><h3 className="mt-3 font-semibold">Used</h3><ul>{used.map((target) => <li key={target.study_item_id}>✓ {target.text}{target.evidence[0] && <> — “{target.evidence[0]}”</>}</li>)}</ul>
     <h3 className="mt-3 font-semibold">Practice next time</h3><ul>{unused.map((target) => <li key={target.study_item_id}>○ {target.text}</li>)}</ul>
     <h2 className="mt-6 text-xl font-semibold">Important corrections</h2><p>{session.corrections.length}</p>{session.corrections.map((item, index) => <p key={index}>{item.learner_text} → {item.corrected_text}: {item.short_explanation}</p>)}
-    <h2 className="mt-6 text-xl font-semibold">Suggested expressions</h2>{session.suggestions.length ? <ul>{session.suggestions.map((_, index) => <SuggestionSave key={index} learnerId={learnerId} session={session} index={index} />)}</ul> : <p>None</p>}
+    <h2 className="mt-6 text-xl font-semibold">Suggested expressions</h2><LocalStudyDataNotice>{LOCAL_WRITE_DISABLED}</LocalStudyDataNotice>{session.suggestions.length ? <ul>{session.suggestions.map((_, index) => isStudyWorkerConfigured() ? <li key={index} className="mt-3 border-l-2 border-[#ccd6d1] pl-3">{session.suggestions[index].text} — {session.suggestions[index].meaning}</li> : <SuggestionSave key={index} learnerId={learnerId} session={session} index={index} />)}</ul> : <p>None</p>}
     <details className="mt-6"><summary>Transcript</summary>{session.turns.map((turn) => <p key={turn.sequence}><strong>{turn.role === 'learner' ? 'You' : 'Agent'}:</strong> {turn.text}</p>)}</details>
     <button type="button" className="mt-6" onClick={onBack}>Back to Speaking</button>
   </main>

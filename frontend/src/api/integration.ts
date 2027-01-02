@@ -1,5 +1,6 @@
 import { apiFetch } from '../auth/client'
 import { API_BASE_URL } from './apiBase'
+import { assertLocalStudyWriteAllowed } from './workerFetch'
 import type {
   IntegrationOverview,
   SpeakingSuggestionSaveResponse,
@@ -43,6 +44,7 @@ export async function saveSpeakingSuggestion(
   suggestionIndex: number,
   request: { user_id: string; target_language: string; meaning?: string | null; note?: string | null },
 ): Promise<SpeakingSuggestionSaveResponse> {
+  assertLocalStudyWriteAllowed()
   return json(await apiFetch(
     `${API_BASE_URL}/api/integration/speaking/sessions/${encodeURIComponent(sessionId)}/suggestions/${suggestionIndex}/save`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) },

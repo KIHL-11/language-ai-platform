@@ -10,7 +10,7 @@ import { rateReviewItem } from '../api/review'
 import { generateChunkSuggestions } from '../api/aiChunks'
 import { previewTopic } from '../api/topics'
 
-vi.mock('../api/apiBase', () => ({ API_BASE_URL: '' }))
+vi.mock('../api/apiBase', async (original) => ({ ...await original<object>(), API_BASE_URL: '' }))
 const json = (value: unknown, status = 200, owner = 'owner-a') => new Response(JSON.stringify(value), { status, headers: { 'X-Authenticated-User': owner } })
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -28,6 +28,20 @@ describe('Cloud session integration', () => {
     vi.stubGlobal('fetch', mock)
     return mock
   }
+
+  it('sends nothing to a Study Worker in account mode and says why', async () => {
+    vi.stubEnv('VITE_STUDY_API_BASE_URL', 'https://study.example.test')
+    sessionStorage.setItem('language_ai_study_worker_token_v1:https://study.example.test', 'synthetic-token')
+    const mock = routes()
+    cloudAuth.invalidate()
+    render(<CloudSessionProvider><p>Personal records</p></CloudSessionProvider>)
+    expect(await screen.findByText(/云端账号模式不能同时使用/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('云端 Study Bank 访问令牌')).not.toBeInTheDocument()
+    await expect(previewTopic('en-friends-reunion', 'owner-a')).rejects.toThrow('云端账号模式')
+    expect(mock.mock.calls.every(([url]) => String(url).startsWith('/'))).toBe(true)
+    vi.unstubAllEnvs()
+    sessionStorage.clear()
+  })
 
   it('never mounts Personal Desktop in cloud and clears private views on account change', async () => {
     const mock = routes()
