@@ -4,13 +4,15 @@ Maintenance tool only: the Worker never runs it, and the unit tests only run it
 against fake packages.
 
 Importing the backend service packages creates an empty chunk bank under
-``backend/storage``. The script therefore refuses to import anything unless
-``services`` resolves to an explicitly named copy outside every git worktree.
-No part of that path may be a link or junction; where /tmp is one, as on macOS,
-use the resolved path (``cd -P /tmp && pwd``):
+``backend/storage``. The script therefore imports ``services`` only from the copy
+named on the command line, which must be outside every git worktree, and adds that
+copy to ``sys.path`` itself. It refuses to run while PYTHONPATH is set or while
+``services`` can be found in any other way. No part of the copy's path may be a link
+or junction; where /tmp is one, as on macOS, use the resolved path
+(``cd -P /tmp && pwd``):
 
     git archive HEAD backend | tar -x -C <scratch>
-    PYTHONPATH=<scratch>/backend python generate_python_vectors.py <cloudflare dir> <scratch>/backend
+    python generate_python_vectors.py <cloudflare dir> <scratch>/backend
 
 Every input below is synthetic.
 """
@@ -18,20 +20,26 @@ import sys
 
 sys.dont_write_bytecode = True  # Before any other import: never leave __pycache__ behind.
 
-import html
-import html.entities
-import json
 import os
-import random
-import stat
-from datetime import datetime, timezone
-from importlib.machinery import PathFinder
-from pathlib import Path
 
 
 def refuse(reason):
     print(f"refused: {reason}", file=sys.stderr)
     sys.exit(2)
+
+
+# Before the remaining imports, which PYTHONPATH could redirect.
+if os.environ.get("PYTHONPATH"):
+    refuse("unset PYTHONPATH; name the isolated backend copy only on the command line")
+
+import html
+import html.entities
+import importlib.util
+import json
+import random
+import stat
+from datetime import datetime, timezone
+from pathlib import Path
 
 
 IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003  # A Windows junction; Path.is_junction needs 3.12.
@@ -63,8 +71,15 @@ def refuse_linked_path(path):
             refuse(f"{current} is a link or junction; use the resolved real path instead")
 
 
-def require_isolated_services(expected):
-    """Standard library only, and never imports: PathFinder just inspects sys.path."""
+def add_isolated_services(expected):
+    """Make the checked copy the only source of ``services``, without importing it."""
+    if any(name.partition(".")[0] == "services" for name in sys.modules):
+        refuse("services is already imported")
+    # Asks every import hook, so this covers the script's directory, site-packages,
+    # .pth files and editable installs alike.
+    if importlib.util.find_spec("services") is not None:
+        refuse("this Python finds services without the isolated backend copy")
+
     refuse_linked_path(expected)
     root = Path(os.path.realpath(expected))
     if not root.is_dir():
@@ -80,24 +95,17 @@ def require_isolated_services(expected):
             if entry.is_dir():
                 pending.append(entry)
 
-    if "services" in sys.modules:
-        refuse("services is already imported")
-    found = set()
-    # Python folds ".." in sys.path at startup, so look at PYTHONPATH as written too.
-    written = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
-    for location in [*sys.path, *written]:
-        spec = PathFinder.find_spec("services", [location])
-        if spec is not None:
-            refuse_linked_path(location)
-            # A package without __init__ has no origin and is never the backend.
-            found.add(os.path.normcase(os.path.realpath(spec.origin)) if spec.origin else None)
-    if found != {os.path.normcase(root / "services" / "__init__.py")}:
-        refuse("services must resolve only to the isolated backend copy")
+    sys.path.insert(0, str(root))
+    spec = importlib.util.find_spec("services")
+    # A package without __init__ has no origin and is never the backend.
+    origin = spec.origin if spec is not None else None
+    if origin is None or os.path.normcase(origin) != os.path.normcase(root / "services" / "__init__.py"):
+        refuse("services must resolve to the isolated backend copy")
 
 
 if len(sys.argv) != 3:
     refuse("usage: generate_python_vectors.py <cloudflare dir> <isolated backend copy>")
-require_isolated_services(sys.argv[2])
+add_isolated_services(sys.argv[2])
 
 from pydantic import ValidationError
 
