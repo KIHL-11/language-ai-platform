@@ -6,7 +6,7 @@ import { casefold, strip } from './python-text'
 import { newReviewState, scheduleReview } from './scheduler'
 import type { MediaProvenance, Provenance, ReviewRating, ReviewState, StudyItem, StudyItemInput } from './types'
 
-const STALE_ITEM = 'Study Bank item state is stale'
+export const STALE_ITEM = 'Study Bank item state is stale'
 const STALE_REVIEW = 'Study Bank review state is stale'
 const ARCHIVED = 'Archived Study Bank items cannot be rated'
 const NOT_FOUND = 'Study Bank item not found'
@@ -192,6 +192,11 @@ export class UpsertPlan {
     this.planned = planned
   }
 
+  /** True when the plan relies on a card that was already stored. */
+  get usesStoredCards(): boolean {
+    return [...this.planned.values()].some(({ base }) => base !== null)
+  }
+
   /** One read for all keys, then a pure in-memory merge in input order. */
   static async load(db: Db, inputs: PreparedInput[], nowMs: number, uuid: () => string): Promise<UpsertPlan> {
     const keys = [...new Set(inputs.map((input) => keyOf(input.value, input.normalized)))]
@@ -231,7 +236,9 @@ export class UpsertPlan {
    * Set-based writes: the number of statements depends on the payload size,
    * not on the number of items, and each binds at most three parameters.
    * A concurrent insert hits the UNIQUE key and a concurrent update or delete
-   * hits the guard, so a stale plan never commits partially.
+   * hits the guard, so a stale plan never commits partially. The guard covers
+   * every existing card in the results, also those that need no write: they are
+   * returned to the client and must still exist, unchanged, at commit time.
    */
   statements(db: Db): D1PreparedStatement[] {
     const inserts: string[] = []
@@ -240,10 +247,10 @@ export class UpsertPlan {
     for (const { item, base } of this.planned.values()) {
       if (base === null) {
         inserts.push(writeRecord(item, null))
-      } else if (item.revision !== base) {
-        updates.push(writeRecord(item, base))
-        expected.push({ id: item.id, revision: base })
+        continue
       }
+      expected.push({ id: item.id, revision: base })
+      if (item.revision !== base) updates.push(writeRecord(item, base))
     }
     const statements: D1PreparedStatement[] = []
     if (expected.length > 0) {
@@ -362,7 +369,7 @@ export async function saveItems(
       throw new ApiError(413, { code: 'bulk_too_large', message: 'Save fewer or smaller items at once.' })
     }
     try {
-      if (statements.length > 0) await db.batch(statements)
+      await db.batch(statements)
       return { items: plan.results, created: plan.created }
     } catch (error) {
       if (!(error instanceof WriteConflict)) throw error

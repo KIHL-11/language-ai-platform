@@ -22,7 +22,9 @@ npm test
 Tests are offline: SQL runs on real SQLite (`node:sqlite`) with D1's limits added, and
 any unmocked network access fails. `test/fixtures/python-vectors.json` and
 `src/html-entities.ts` are generated from the Python implementation by
-`scripts/generate_python_vectors.py`; read its header before running it.
+`scripts/generate_python_vectors.py`. That script only runs against a copy of `backend/`
+outside any Git worktree; its header has the commands. Its safety tests need Python 3.11
+or later on `PATH`.
 
 ## Configure
 
@@ -85,8 +87,11 @@ Never put the access token in a `VITE_*` variable: those are published in the bu
 D1 does not treat an UPDATE that matches no row as an error, so the rest of a batch would
 still commit. Every multi-statement write therefore starts with a guard (`Db.guard`) that
 violates a NOT NULL constraint when the data changed since it was read. That rolls back
-the whole batch, and the Worker reads again and retries or answers 409.
+the whole batch. The guard covers every stored card a request relies on, including cards
+that need no change. A bulk save then reads again and retries, and answers 409 after three
+attempts. A chunk decision answers 409 at once and leaves the candidate undecided.
 
-Saving 100 new items takes 2 statements, updating 100 takes 3 and a mix takes 4. Very
+Saving 100 new items takes 2 statements, resending 100 unchanged ones takes 2, updating
+100 takes 3 and a mix of new and changed takes 4. Very
 large payloads are split by size. The Worker refuses to run more than 48 statements per
 request, counting each statement inside a batch.

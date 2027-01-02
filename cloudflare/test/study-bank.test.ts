@@ -43,7 +43,7 @@ describe('bulk save', () => {
     h.state.now += 1_000
     const unchanged = await h.api('POST', BULK, { items: [card('take it easy', { meaning: 'x' })] })
     expect(unchanged.body).toEqual({ created: 0, items: [merged] })
-    expect(h.db.queries).toBe(1) // Nothing changed, so nothing was written.
+    expect(h.db.queries).toBe(2) // One read and the revision check; nothing was written.
   })
 
   it('merges repeats inside one request and persists the final revision', async () => {
@@ -125,6 +125,10 @@ describe('bulk query budget', () => {
     expect(updated.body.items.every((item: StudyItem) => item.revision === 2 && item.note === 'filled')).toBe(true)
     expect({ queries: h.db.queries, parameters: h.db.maxParameters }).toEqual({ queries: 3, parameters: 3 })
 
+    const unchanged = await h.api('POST', BULK, { items: hundred('ignored') })
+    expect(unchanged.body.items).toEqual(updated.body.items)
+    expect({ queries: h.db.queries, parameters: h.db.maxParameters }).toEqual({ queries: 2, parameters: 3 })
+
     const mixed = [...hundred('ignored', 13).slice(0, 50), ...Array.from({ length: 50 }, (_, index) => card(`new phrase ${index}`))]
     expect((await h.api('POST', BULK, { items: mixed })).body.created).toBe(50)
     expect(h.db.queries).toBe(4)
@@ -177,6 +181,39 @@ describe('bulk concurrency', () => {
     const reply = await h.api('POST', BULK, { items: [card('take it easy', { note: 'n' }), card('other words')] })
     expect(reply.body.created).toBe(2)
     expect((await h.api('GET', ITEMS)).body.items).toHaveLength(2)
+  })
+
+  it.each([['with a new card', [card('other words')]], ['alone', []]])(
+    'never returns a deleted card for an unchanged one, %s', async (_, others) => {
+      const h = harness()
+      const [item] = await h.save(card('take it easy'))
+      h.db.before(1, () => h.api('DELETE', `${ITEMS}/${item!.id}?expected_revision=1`))
+      const reply = await h.api('POST', BULK, { items: [card('take it easy'), ...others] })
+      expect(reply).toMatchObject({ status: 200, body: { created: 1 + others.length } })
+      const stored = (await h.api('GET', ITEMS)).body.items as StudyItem[]
+      expect(stored).toHaveLength(1 + others.length)
+      expect(stored).toEqual(expect.arrayContaining(reply.body.items))
+    })
+
+  it('returns the current state of an unchanged card that was edited concurrently', async () => {
+    const h = harness()
+    const [item] = await h.save(card('take it easy'))
+    h.db.before(1, () => h.api('PATCH', `${ITEMS}/${item!.id}`, { note: 'concurrent', expected_revision: 1 }))
+    const reply = await h.api('POST', BULK, { items: [card('take it easy'), card('other words')] })
+    expect(reply.body).toMatchObject({ created: 1, items: [{ id: item!.id, note: 'concurrent', revision: 2 }, { revision: 1 }] })
+  })
+
+  it('writes none of the new cards when an unchanged card keeps changing', async () => {
+    const h = harness()
+    const [item] = await h.save(card('take it easy'))
+    const collide = () => {
+      h.db.sqlite.exec('UPDATE study_items SET revision = revision + 1')
+      h.db.before(1, collide)
+    }
+    h.db.before(1, collide)
+    const reply = await h.api('POST', BULK, { items: [card('take it easy'), card('other words')] })
+    expect(reply).toMatchObject({ status: 409, body: { detail: 'Study Bank item state is stale' } })
+    expect(h.db.rows('SELECT id FROM study_items')).toEqual([{ id: item!.id }])
   })
 
   it('answers 409 and commits nothing when every attempt collides', async () => {

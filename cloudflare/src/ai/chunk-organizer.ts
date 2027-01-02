@@ -5,7 +5,7 @@ import { type Dependencies, type Env, OWNER_ID } from '../env'
 import { ApiError } from '../http'
 import { TextRejected, normalizedIdentity } from '../normalize'
 import { type DecisionRequest, type ProposedChunk, type SuggestionRequest, proposedChunk } from '../schemas'
-import { ITEM_ID, UpsertPlan, findChunksByIdentity, prepareInput } from '../study-bank'
+import { ITEM_ID, STALE_ITEM, UpsertPlan, findChunksByIdentity, prepareInput } from '../study-bank'
 import type {
   AiChunkBatch, AiChunkCandidate, AiTextProvenance, CandidateEvidence, DecisionResponse, StudyItemInput,
 } from '../types'
@@ -320,6 +320,7 @@ export async function decideChunk(
   const { idempotency_key: key, ...content } = request
   const fingerprint = await sha256Hex(canonicalJson({ batch_id: batchId, request: content }))
   const provider = await resolveProvider(env)
+  let reliedOnStoredCard = false
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const replay = await findRecord(db, 'chunk_decision', key)
     if (replay !== undefined) {
@@ -339,6 +340,9 @@ export async function decideChunk(
     if (candidate.state !== 'proposed' || candidate.version !== request.expected_version) {
       throw conflict('Candidate decision is stale')
     }
+    // The candidate is still undecided, so the card this decision relied on was
+    // deleted or changed. The learner decides again instead of an automatic merge.
+    if (reliedOnStoredCard) throw conflict(STALE_ITEM)
 
     const response: DecisionResponse = { candidate, study_item: null, created: false, warnings: [] }
     let writes: D1PreparedStatement[] = []
@@ -350,6 +354,7 @@ export async function decideChunk(
       const plan = await UpsertPlan.load(db, [prepareInput(accepted.input)], nowMs, dependencies.uuid)
       const item = plan.results[0]!
       writes = plan.statements(db)
+      reliedOnStoredCard = plan.usesStoredCards // Only read after a failed write.
       response.study_item = item
       response.created = plan.created === 1
       response.candidate = {
@@ -387,8 +392,8 @@ export async function decideChunk(
       return response
     } catch (error) {
       if (!(error instanceof WriteConflict)) throw error
-      // Nothing was committed. The next pass finds the replay, reports the
-      // stale candidate, or merges again when only the card had changed.
+      // Nothing was committed. The next pass finds the replay, reports what is
+      // stale, or merges into a card that was created in the meantime.
     }
   }
   throw conflict('Candidate decision was submitted concurrently')

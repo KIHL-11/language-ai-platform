@@ -392,16 +392,73 @@ describe('decisions', () => {
     expect((await stored()).candidates.map((candidate) => candidate.state)).toEqual(['proposed', 'accepted'])
   })
 
-  it('keeps both decisions on sibling candidates and re-merges a card changed meanwhile', async () => {
+  it('keeps both decisions on sibling candidates', async () => {
     const { h, decide, stored, cards } = await prepared()
-    const [existing] = await h.save(card('as far as i know'))
-    h.db.before(BEFORE_WRITE, async () => {
-      await decide(1, 'accept')
-      await h.api('PATCH', `/api/study-bank/items/${existing!.id}`, { meaning: 'concurrent', expected_revision: 1 })
-    })
-    expect((await decide(0, 'accept')).body.study_item).toMatchObject({ id: existing!.id, meaning: 'concurrent', revision: 3 })
+    h.db.before(BEFORE_WRITE, () => decide(1, 'accept'))
+    expect((await decide(0, 'accept')).status).toBe(200)
     expect((await stored()).candidates.map((candidate) => candidate.state)).toEqual(['accepted', 'accepted'])
     expect(cards()).toHaveLength(2)
+  })
+
+  describe('when the card already exists', () => {
+    const EDIT = { text: 'As far as I know', suggested_meaning_zh: '含义', usage_note: '用法', example: '' }
+    const STALE = [409, 'Study Bank item state is stale']
+    const decisionKeys = (h: Harness) => h.db.rows("SELECT idempotency_key FROM idempotency_records WHERE scope = 'chunk_decision'")
+
+    /** `unchanged`: accepting adds nothing to the card, so no card write is planned. */
+    async function withCard(unchanged: boolean) {
+      const context = await prepared()
+      const evidence = { source_type: 'ai_text', source_label: 'Synthetic', source_text: TEXT, evidence_start: 0, evidence_end: 16 }
+      const [item] = await context.h.save(card('As far as I know', unchanged
+        ? { meaning: 'kept', usage: 'kept', example: 'kept', provenance: [evidence] }
+        : {}))
+      context.h.state.now += 1_000
+      return { ...context, item: item!, path: `/api/study-bank/items/${item!.id}` }
+    }
+
+    it('accepts an unchanged card without touching it, and replays', async () => {
+      const { h, decide, item } = await withCard(true)
+      const reply = await decide(0, 'accept')
+      expect(reply).toMatchObject({ status: 200, body: { created: false, study_item: item, candidate: { state: 'accepted' } } })
+      expect((await h.api('GET', '/api/study-bank/items')).body.items).toEqual([item])
+      expect((await decide(0, 'accept')).body).toEqual(reply.body)
+      expect(h.db.queries).toBe(1)
+    })
+
+    it.each([
+      ['accept', true], ['accept', false], ['edit_and_accept', true], ['edit_and_accept', false],
+    ] as const)('%s answers 409 when the card is deleted before the write (unchanged: %s)', async (action, unchanged) => {
+      const { h, batch, decide, stored, cards, path } = await withCard(unchanged)
+      const overrides = action === 'accept' ? {} : { edit: EDIT }
+      h.db.before(BEFORE_WRITE, () => h.api('DELETE', `${path}?expected_revision=1`))
+      expect(detail(await decide(0, action, overrides))).toEqual(STALE)
+      expect(cards()).toEqual([])
+      expect(await stored()).toEqual(batch)
+      expect(decisionKeys(h)).toEqual([])
+
+      const retry = await decide(0, action, overrides)
+      expect(retry).toMatchObject({ status: 200, body: { created: true, study_item: { revision: 1 } } })
+      expect((await h.api('GET', '/api/study-bank/items')).body.items).toEqual([retry.body.study_item])
+      expect((await decide(0, action, overrides)).body).toEqual(retry.body)
+    })
+
+    it.each([true, false])('answers 409 when the card is edited before the write (unchanged: %s)', async (unchanged) => {
+      const { h, batch, decide, stored, item, path } = await withCard(unchanged)
+      h.db.before(BEFORE_WRITE, () => h.api('PATCH', path, { meaning: 'concurrent', expected_revision: 1 }))
+      expect(detail(await decide(0, 'accept'))).toEqual(STALE)
+      expect((await h.api('GET', '/api/study-bank/items')).body.items).toMatchObject([{ id: item.id, meaning: 'concurrent', revision: 2 }])
+      expect(await stored()).toEqual(batch)
+      expect(decisionKeys(h)).toEqual([])
+      expect((await decide(0, 'accept')).body).toMatchObject({
+        created: false, study_item: { id: item.id, meaning: 'concurrent', revision: unchanged ? 2 : 3 },
+      })
+    })
+
+    it('still replays the winner when the same key is accepted concurrently', async () => {
+      const { h, decide, item } = await withCard(true)
+      h.db.before(BEFORE_WRITE, () => decide(0, 'accept'))
+      expect(await decide(0, 'accept')).toMatchObject({ status: 200, body: { study_item: item } })
+    })
   })
 
   it('merges when the same card is inserted concurrently by a bulk save', async () => {
