@@ -1,0 +1,35 @@
+# Non-secret configuration only. Secrets (APP_ACCESS_TOKEN, provider keys) are
+# never written here: see .dev.vars.example and README.md.
+name = "language-ai-study-backend"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "language-ai-study"
+# Placeholder. Replace locally with the id of your own database.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+# Exact origins, comma separated. "*" is ignored.
+ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+# "groq", "gemini", "lyrouter", or "" (AI suggestions answer 503).
+AI_PROVIDER = ""
+# "" uses the first allowed model of the provider.
+AI_MODEL = ""
+# Zero-cost allowlists. They can only narrow the list built into
+# src/ai/openaiCompat.ts; an id that is not built in is ignored.
+GROQ_FREE_MODELS = "openai/gpt-oss-20b"
+GEMINI_FREE_MODELS = "gemini-2.5-flash-lite,gemini-3.5-flash-lite"
+# Reserved slot, off by default. Needs all of: ENABLED = "true", an https URL
+# and a model that are both allowlisted here, and the LYROUTER_API_KEY secret.
+LYROUTER_ENABLED = "false"
+LYROUTER_URL = ""
+LYROUTER_ALLOWED_URLS = ""
+LYROUTER_ALLOWED_MODELS = ""

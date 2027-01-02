@@ -1,0 +1,43 @@
+name: Cloudflare unit tests (non-required)
+# Type check and offline unit tests for cloudflare/. Synthetic data only: no Cloudflare
+# credentials, no deployment, no database service and no LLM calls.
+# NOT a required check. It is path-filtered, so it must not be made one: a required
+# check that does not run blocks the merge forever.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/cloudflare-unit-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/cloudflare-unit-tests.yml'
+permissions:
+  contents: read
+concurrency:
+  group: cloudflare-unit-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Cloudflare Worker unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: npm ci
+        run: npm ci --ignore-scripts
+      - name: Type check
+        run: npm run typecheck
+      - name: Offline unit tests
+        run: npm test

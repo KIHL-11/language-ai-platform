@@ -1,0 +1,16 @@
+# Copy to .dev.vars (git-ignored) for local development. Never commit real values.
+# For a deployed Worker, set these with `wrangler secret put <NAME>` instead.
+
+# Required. A long random value, for example 32 random bytes in hex.
+# Empty or missing: every authenticated endpoint is refused.
+APP_ACCESS_TOKEN=
+
+# Optional, backend only. Use keys of projects/accounts WITHOUT billing enabled.
+GROQ_API_KEY=
+GEMINI_API_KEY=
+LYROUTER_API_KEY=
+
+# Comma separated lowercase SHA-256 hex digests of the keys above that you have
+# verified to be billing-disabled. A key whose digest is not listed is not used.
+# Same rule as AI_VERIFIED_FREE_KEY_SHA256 in the local backend.
+AI_VERIFIED_FREE_KEY_SHA256=
