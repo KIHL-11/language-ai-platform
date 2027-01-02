@@ -80,6 +80,21 @@ it('saves, lists, edits and deletes cards, including lesson provenance', async (
   expect(sent.map(({ status }) => status)).toEqual([200, 200, 200, 409, 204, 200])
 })
 
+it('saves a lesson selection with a separable verb and refuses it whole when a chunk is not in the sentence', async () => {
+  const { candidateInput, listStudyItems, saveStudyItems } = await load('api/studyBank')
+  const { germanStudyCandidates } = await load('testFixtures/studyBank')
+  const [mother, call, chunk] = germanStudyCandidates.map((value: object) => candidateInput(USER, value))
+  await expect(saveStudyItems([mother, call, { ...chunk, text: 'seine Schwester' }])).rejects.toThrow('(422)')
+  expect(await listStudyItems({ userId: USER, kind: 'word', active: true })).toEqual([])
+  const items = await saveStudyItems([mother, call, chunk])
+  expect(items.map((item: { text: string }) => item.text)).toEqual(['Mutter', 'anrufen', 'ruft an'])
+  // The page finds its candidates again by kind and normalized text.
+  expect(items.map((item: { normalized_text: string }) => item.normalized_text))
+    .toEqual(germanStudyCandidates.map((value: { normalized_text: string }) => value.normalized_text))
+  expect(items[1]).toMatchObject({ lemma: 'anrufen', provenance: call.provenance })
+  expect(await saveStudyItems([mother, call, chunk])).toEqual(items)
+})
+
 it('reviews a card and reports a stale rating as 409', async () => {
   const review = await load('api/review')
   const { items: [word] } = await saveCandidates()

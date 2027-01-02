@@ -103,21 +103,19 @@ export interface PreparedInput {
 
 /**
  * The Worker has no Learning Library to compare with, so a media snapshot is
- * only checked against itself: the saved words must occur, in order, in the
- * quoted sentence. Gaps are allowed for separable expressions in chunks.
+ * only checked against itself: the words of a chunk must occur, in order, in the
+ * quoted sentence. Gaps are allowed for separable expressions.
+ *
+ * A single word is trusted as submitted. Lesson analysis stores base forms, such
+ * as "anrufen" for "ruft ... an", which the sentence need not contain.
  */
 function assertMediaEvidence(value: StudyItemInput, source: MediaProvenance): void {
-  const sentence = evidenceTokens(source.sentence_text)
   const wanted = evidenceTokens(value.text)
-  let found: boolean
+  let next = 0
   if (value.kind === 'chunk') {
-    let next = 0
-    for (const token of sentence) if (token === wanted[next]) next += 1
-    found = next === wanted.length
-  } else {
-    found = sentence.some((_, start) => wanted.every((token, offset) => sentence[start + offset] === token))
+    for (const token of evidenceTokens(source.sentence_text)) if (token === wanted[next]) next += 1
   }
-  if (wanted.length === 0 || !found) {
+  if (wanted.length === 0 || (value.kind === 'chunk' && next < wanted.length)) {
     throw new ApiError(422, 'Study text is not present in the authorized sentence evidence')
   }
 }

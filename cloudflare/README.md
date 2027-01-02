@@ -105,9 +105,11 @@ Topic Speaking uses fixed prompts and exact matching. It never calls a model.
 - `expected_revision` is mandatory for PATCH and DELETE, as in the FastAPI cloud mode.
 - The unique key includes `target_language`, as in PostgreSQL. The local JSON store
   leaves it out.
-- There is no Learning Library to check media provenance against. The Worker only checks
-  that the saved words occur in the submitted sentence, in order for chunks and
-  contiguously for words. It trusts the rest of the snapshot.
+- There is no Learning Library to check media provenance against. The Worker therefore
+  cannot verify that a word with lesson provenance comes from the analysis of that
+  sentence. It trusts what the holder of the single-user token submits, so base forms such
+  as "anrufen" for "ruft ... an" are accepted. The words of a chunk must still occur in
+  the submitted sentence, in order, with gaps allowed.
 - Saving does not sync to Chunk Memory.
 - Timestamps always have three decimals (`2026-01-01T00:00:00.000Z`).
 - 422 details have FastAPI's `type`/`loc`/`msg` but never echo the input. NUL characters

@@ -79,7 +79,6 @@ describe('bulk save', () => {
     ['an unknown item field', { items: [card('x', { active: true })] }],
     ['an unknown provenance field', { items: [card('x', { provenance: [{ ...aiText('x'), extra: 1 }] })] }],
     ['text without lexical content', { items: [card('ok'), card('!!!')] }],
-    ['a word that is not in its media sentence', { items: [card('cat', { kind: 'word', provenance: [media('The dog barks.')] })] }],
     ['chunk words in the wrong order', { items: [card('an rufe', { source_language: 'de', provenance: [media('Ich rufe dich an.')] })] }],
     ['a lone surrogate', { items: [card('ok', { note: '\ud800' })] }],
   ])('rejects %s with 422 and stores nothing', async (_, body) => {
@@ -99,6 +98,57 @@ describe('bulk save', () => {
       source_type: 'speaking', speaking_session_id: 's', suggestion_index: 0, originating_turn: 1,
       provider: 'gemini-live', mode: 'custom', media_title_snapshot: null, evidence_text: null,
     }])
+  })
+
+  const CALL = 'Er ruft seine Mutter an.'
+  const german = (text: string, overrides: Record<string, unknown> = {}) =>
+    card(text, { source_language: 'de', provenance: [media(CALL)], ...overrides })
+  const anrufen = german('anrufen', { kind: 'word', lemma: 'anrufen', meaning: '打电话', part_of_speech: 'verb' })
+
+  it.each([
+    ['a separable verb', anrufen, 'anrufen'],
+    ['a base form', german('gehen', { kind: 'word', lemma: 'gehen', provenance: [media('Er ging nach Hause.')] }), 'gehen'],
+    ['a base form without a lemma', german('Haus', { kind: 'word', provenance: [media('Die Häuser sind alt.')] }), 'haus'],
+    ['any other word', card('cat', { kind: 'word', provenance: [media('The dog barks.')] }), 'cat'],
+  ])('trusts a lesson word that its sentence does not contain: %s', async (_, item, normalized) => {
+    const h = harness()
+    const first = await h.api('POST', BULK, { items: [item] })
+    expect(first).toMatchObject({ status: 200, body: { created: 1 } })
+    const { text, lemma, provenance } = item as unknown as StudyItem
+    expect(first.body.items[0]).toMatchObject({ kind: 'word', text, lemma: lemma ?? null, normalized_text: normalized, provenance, revision: 1 })
+    const again = await h.api('POST', BULK, { items: [item] })
+    expect(again.body).toEqual({ created: 0, items: first.body.items })
+    expect((await h.api('GET', ITEMS)).body.items).toEqual(first.body.items)
+  })
+
+  it('saves literal words, base forms and chunks with gaps in one request', async () => {
+    const h = harness()
+    const items = [german('Mutter', { kind: 'word' }), anrufen, german('seine Mutter'), german('ruft an')]
+    const reply = await h.api('POST', BULK, { items })
+    expect(reply).toMatchObject({ status: 200, body: { created: 4 } })
+    expect(reply.body.items.map((item: StudyItem) => item.text)).toEqual(['Mutter', 'anrufen', 'seine Mutter', 'ruft an'])
+    expect(h.db.rows('SELECT COUNT(*) AS n FROM study_items')).toEqual([{ n: 4 }])
+  })
+
+  const { sentence_text: _sentence, ...withoutSentence } = media(CALL)
+  it.each<[string, Record<string, unknown>]>([
+    ['a chunk with a word its sentence lacks', german('ruft Vater an')],
+    ['a chunk in the wrong order', german('an ruft')],
+    ['a word of punctuation', german('!!!', { kind: 'word' })],
+    ['a word of punctuation with a lemma', german('!!!', { kind: 'word', lemma: 'anrufen' })],
+    ['an ai_text range outside its source', german('anrufen', { kind: 'word', provenance: [{ ...aiText(CALL), evidence_end: 999 }] })],
+    ['an unknown word field', { ...anrufen, verified: true }],
+    ['an unknown provenance field', { ...anrufen, provenance: [media(CALL, { verified: true })] }],
+    ['a missing provenance field', { ...anrufen, provenance: [withoutSentence] }],
+    ['a wrong provenance type', { ...anrufen, provenance: [media(CALL, { sentence_id: 'one' })] }],
+    ['an unknown source type', { ...anrufen, provenance: [media(CALL, { source_type: 'lesson' })] }],
+    ['no provenance', { ...anrufen, provenance: [] }],
+    ['an overlong word', { ...anrufen, text: 'a'.repeat(501) }],
+    ['an overlong sentence', { ...anrufen, provenance: [media('a'.repeat(20_001))] }],
+  ])('still rejects the whole request for %s', async (_, invalid) => {
+    const h = harness()
+    expect((await h.api('POST', BULK, { items: [german('Mutter', { kind: 'word' }), invalid] })).status).toBe(422)
+    expect(h.db.rows('SELECT id FROM study_items')).toEqual([])
   })
 
   it('enforces the 1000-record provenance limit', async () => {
