@@ -1,23 +1,67 @@
 """Regenerate the parity fixtures from the existing Python implementation.
 
-Maintenance tool only: it is never run by the Worker, the unit tests or CI.
+Maintenance tool only: the Worker never runs it, and the unit tests only run it
+against fake packages.
 
-Run it against an EXPORTED COPY of ``backend/`` outside the repository, because
-importing the backend service packages creates an empty chunk bank under
-``backend/storage`` as a side effect:
+Importing the backend service packages creates an empty chunk bank under
+``backend/storage``. The script therefore refuses to import anything unless
+``services`` resolves to an explicitly named copy outside every git worktree:
 
     git archive HEAD backend | tar -x -C <scratch>
-    PYTHONPATH=<scratch>/backend python generate_python_vectors.py <cloudflare dir>
+    PYTHONPATH=<scratch>/backend python generate_python_vectors.py <cloudflare dir> <scratch>/backend
 
 Every input below is synthetic.
 """
+import sys
+
+sys.dont_write_bytecode = True  # Before any other import: never leave __pycache__ behind.
+
 import html
 import html.entities
 import json
+import os
 import random
-import sys
 from datetime import datetime, timezone
+from importlib.machinery import PathFinder
 from pathlib import Path
+
+
+def refuse(reason):
+    print(f"refused: {reason}", file=sys.stderr)
+    sys.exit(2)
+
+
+def require_isolated_services(expected):
+    """Standard library only, and never imports: PathFinder just inspects sys.path."""
+    root = Path(os.path.realpath(expected))
+    if not root.is_dir():
+        refuse("the isolated backend copy does not exist")
+    if any(os.path.lexists(parent / ".git") for parent in (root, *root.parents)):
+        refuse("the isolated backend copy is inside a git worktree")
+    # A link anywhere in the copy, such as storage/, could lead back to real data.
+    pending = [root]
+    while pending:
+        for entry in pending.pop().iterdir():
+            if os.path.normcase(os.path.realpath(entry)) != os.path.normcase(entry):
+                refuse("the isolated backend copy contains a link or junction")
+            if entry.is_dir():
+                pending.append(entry)
+
+    if "services" in sys.modules:
+        refuse("services is already imported")
+    found = set()
+    for location in sys.path:
+        spec = PathFinder.find_spec("services", [location])
+        if spec is not None:
+            # A package without __init__ has no origin and is never the backend.
+            found.add(os.path.normcase(os.path.realpath(spec.origin)) if spec.origin else None)
+    if found != {os.path.normcase(root / "services" / "__init__.py")}:
+        refuse("services must resolve only to the isolated backend copy")
+
+
+if len(sys.argv) != 3:
+    refuse("usage: generate_python_vectors.py <cloudflare dir> <isolated backend copy>")
+require_isolated_services(sys.argv[2])
 
 from pydantic import ValidationError
 
