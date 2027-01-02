@@ -6,6 +6,10 @@ import { ApiError, isAllowedOrigin, json, preflight, readJson, withCommonHeaders
 import { reviewQueue, reviewSummary } from './review'
 import * as schemas from './schemas'
 import { deleteItem, listItems, rateItem, saveItems, updateItem } from './study-bank'
+import {
+  addTurn, finishAttempt, listAttempts, loadAttempt, previewTopic, requireTopic, startAttempt,
+} from './topics/attempts'
+import { CATALOG_VERSION, listTopics, publicTopic } from './topics/catalog'
 import { parse, parseQuery } from './validate'
 
 const BULK_BODY_BYTES = 16 * 1024 * 1024
@@ -18,6 +22,8 @@ interface Context {
   db: Db
   query: URLSearchParams
   id: string
+  /** Second path parameter; only topic attempts have one. */
+  sessionId: string
 }
 
 type Handler = (context: Context) => Promise<Response>
@@ -104,6 +110,60 @@ const routes: { path: RegExp; methods: Record<string, Handler> }[] = [
       },
     },
   },
+  {
+    path: /^\/api\/topics$/,
+    methods: {
+      GET: async ({ query }) => {
+        const { language, level } = parseQuery(schemas.topicsQuery, query)
+        return json({ catalog_version: CATALOG_VERSION, topics: listTopics(language, level).map(publicTopic) })
+      },
+    },
+  },
+  {
+    path: /^\/api\/topics\/([^/]+)$/,
+    methods: { GET: async ({ id }) => json(publicTopic(requireTopic(id))) },
+  },
+  {
+    path: /^\/api\/topics\/([^/]+)\/preview$/,
+    methods: {
+      POST: async ({ request, db, id, dependencies }) => {
+        const { target_limit: limit } = parse(schemas.topicPreviewRequest, await readJson(request, BODY_BYTES))
+        return json(await previewTopic(db, id, limit, dependencies.now()))
+      },
+    },
+  },
+  {
+    path: /^\/api\/topics\/([^/]+)\/attempts$/,
+    methods: {
+      GET: async ({ db, id }) => json({ session_ids: await listAttempts(db, id) }),
+      POST: async ({ request, db, id, dependencies }) => {
+        const body = parse(schemas.topicStartRequest, await readJson(request, BODY_BYTES))
+        return json(await startAttempt(db, dependencies, id, body))
+      },
+    },
+  },
+  {
+    path: /^\/api\/topics\/([^/]+)\/attempts\/([^/]+)$/,
+    methods: { GET: async ({ db, id, sessionId }) => json(await loadAttempt(db, id, sessionId)) },
+  },
+  {
+    path: /^\/api\/topics\/([^/]+)\/attempts\/([^/]+)\/turns$/,
+    methods: {
+      POST: async ({ request, db, id, sessionId, dependencies }) => {
+        const body = parse(schemas.topicTurnRequest, await readJson(request, BODY_BYTES))
+        return json(await addTurn(db, dependencies, id, sessionId, body))
+      },
+    },
+  },
+  {
+    path: /^\/api\/topics\/([^/]+)\/attempts\/([^/]+)\/finish$/,
+    methods: {
+      POST: async ({ request, db, id, sessionId, dependencies }) => {
+        const body = parse(schemas.topicFinishRequest, await readJson(request, BODY_BYTES))
+        return json(await finishAttempt(db, dependencies, id, sessionId, body))
+      },
+    },
+  },
 ]
 
 async function route(request: Request, env: Env, dependencies: Dependencies): Promise<Response> {
@@ -118,21 +178,30 @@ async function route(request: Request, env: Env, dependencies: Dependencies): Pr
     if (handler === undefined) {
       throw new ApiError(405, 'Method Not Allowed', { Allow: Object.keys(methods).join(', ') })
     }
-    // Ids are plain hex, so a percent-encoded or malformed one simply is not found.
-    return handler({ request, env, dependencies, db: new Db(env.DB), query: url.searchParams, id: match[1] ?? '' })
+    // Ids are plain ASCII, so a percent-encoded or malformed one simply is not found.
+    return handler({
+      request, env, dependencies, db: new Db(env.DB), query: url.searchParams,
+      id: match[1] ?? '', sessionId: match[2] ?? '',
+    })
   }
   throw new ApiError(404, 'Not Found')
+}
+
+function storageDetail(pathname: string): { code: string; message: string } {
+  if (pathname.startsWith('/api/ai/')) {
+    return { code: 'cloud_ai_candidate_storage_unavailable', message: 'Cloud AI candidate storage is unavailable.' }
+  }
+  if (pathname.startsWith('/api/topics/')) {
+    return { code: 'topic_speaking_storage_unavailable', message: 'Cloud topic storage is unavailable' }
+  }
+  return { code: 'cloud_study_bank_unavailable', message: 'Cloud Study Bank storage is unavailable.' }
 }
 
 function errorResponse(error: unknown, pathname: string): Response {
   if (error instanceof ApiError) return json({ detail: error.detail }, error.status, error.headers)
   if (error instanceof StorageUnavailable) {
     console.error(JSON.stringify({ event: 'storage_unavailable' }))
-    return json({
-      detail: pathname.startsWith('/api/ai/')
-        ? { code: 'cloud_ai_candidate_storage_unavailable', message: 'Cloud AI candidate storage is unavailable.' }
-        : { code: 'cloud_study_bank_unavailable', message: 'Cloud Study Bank storage is unavailable.' },
-    }, 503)
+    return json({ detail: storageDetail(pathname) }, 503)
   }
   // The message could contain user text or configuration, so only the type is logged.
   console.error(JSON.stringify({ event: 'unhandled_error', type: error instanceof Error ? error.name : typeof error }))

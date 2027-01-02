@@ -38,7 +38,7 @@ import importlib.util
 import json
 import random
 import stat
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -114,8 +114,16 @@ from services.ai_chunks.service import AiChunkOrganizerService
 from services.review.scheduler import schedule_review
 from services.schemas.ai_chunks import CandidateDecisionRequest, ChunkSuggestionRequest
 from services.schemas.review import ReviewRatingRequest
-from services.schemas.study_bank import ReviewState, StudyItemInput, StudyItemPatch
+from services.schemas.speaking import SpeakingSession
+from services.schemas.study_bank import ReviewState, StudyItem, StudyItemInput, StudyItemPatch
+from services.schemas.topics import (
+    TopicAttemptFinishRequest, TopicAttemptStartRequest, TopicAttemptTurnRequest, TopicPreviewRequest,
+)
+from services.shadowing.alignment import normalize_tokens
 from services.study_bank.store import normalized_identity
+from services.topics.catalog import TOPICS, get_topic
+from services.topics.postgres import PostgresTopicRepository
+from services.topics.service import _normalized, select_topic_chunks
 
 ROOT = Path(sys.argv[1])
 NOW = datetime(2026, 3, 4, 5, 6, 7, 89000, tzinfo=timezone.utc)
@@ -276,6 +284,10 @@ def validation_vectors():
     edit = {"text": "abc"}
     chunk = {"text": "abc", "evidence_segment_id": "manual:0"}
     rating = {"user_id": "u", "rating": "good", "expected_review_count": 0}
+    owner = {"user_id": "u"}
+    start = {"user_id": "u", "idempotency_key": "abcdefgh"}
+    finish = {**start, "expected_event_count": 2}
+    turn = {**finish, "text": "Hello"}
     cases = [
         (StudyItemInput, [
             ITEM, {**ITEM, "extra": 1}, without(ITEM, "text"), {**ITEM, "text": "   "}, {**ITEM, "text": " abc\u0085"},
@@ -331,6 +343,26 @@ def validation_vectors():
             {**chunk, "quality_flags": ["a"] * 21}, {**chunk, "quality_flags": None}, {**chunk, "usage_note": None}, {**chunk, "text": "x" * 501},
             {**chunk, "explanation_of_value": "x" * 1001}, {**chunk, "text": None}, "abc",
         ]),
+        # A missing idempotency_key is left out: only the cloud routes refuse it, not the model.
+        (TopicPreviewRequest, [
+            owner, {**owner, "target_limit": 2}, {**owner, "target_limit": 3}, {**owner, "target_limit": "5"}, {**owner, "target_limit": 6},
+            {**owner, "target_limit": None}, {**owner, "x": 1},
+        ]),
+        (TopicAttemptStartRequest, [
+            start, {**start, "target_ids": ["a"] * 5}, {**start, "target_ids": ["a"] * 6}, {**start, "target_ids": [1]}, {**start, "target_ids": [" a ", ""]},
+            {**start, "target_ids": None}, {**start, "topic_version": 2}, {**start, "topic_version": 0}, {**start, "topic_version": "1"},
+            {**start, "idempotency_key": "x" * 7}, {**start, "idempotency_key": " " * 9}, {**start, "idempotency_key": "x" * 128}, {**start, "idempotency_key": "x" * 129},
+            {**start, "idempotency_key": "a b/ü:😀??"}, {**start, "language": "en"},
+        ]),
+        (TopicAttemptTurnRequest, [
+            turn, without(turn, "text"), {**turn, "text": " "}, {**turn, "text": "\x1c"}, {**turn, "text": " a  b "}, {**turn, "text": "x" * 2000}, {**turn, "text": "x" * 2001},
+            {**turn, "text": "😀" * 2000}, {**turn, "text": "😀" * 2001}, without(turn, "expected_event_count"), {**turn, "expected_event_count": -1},
+            {**turn, "expected_event_count": "2"}, {**turn, "expected_event_count": 1.5}, {**turn, "role": "learner"},
+        ]),
+        (TopicAttemptFinishRequest, [
+            finish, {**finish, "interrupted": True}, {**finish, "interrupted": "yes"}, {**finish, "interrupted": None}, {**finish, "interrupted": "maybe"},
+            without(finish, "expected_event_count"), {**finish, "text": "x"},
+        ]),
     ]
     output = []
     for model, payloads in cases:
@@ -341,6 +373,118 @@ def validation_vectors():
             except ValidationError:
                 dumped = None
             output.append({"model": model.__name__, "payload": payload, "expected": dumped})
+    return output
+
+
+def topic_catalog_vectors():
+    return [{**topic.model_dump(mode="json"), "keywords": topic.keywords} for topic in TOPICS]
+
+
+def topic_word_vectors():
+    values = [
+        "Let's catch up!", "Let’s catch up", "rock'n'roll", "rock’n’roll", "'quoted'", "trade-off", "snake_case word", "STRASSE Straße GROẞ",
+        "Ｆｕｌｌ　ｗｉｄｔｈ", "ﬁnd", "u\u0308ber über", "İstanbul ısı", "ΟΔΥΣΣΕΥΣ", "½ cup 3rd x²", "a\x1cb\u2003c\u200bd", "😀 wow 😀", "日本語 テスト", "", "!!!",
+        "don't' stop''s", "Können wir uns darauf einigen?",
+    ]
+    return [[value, _normalized(value), normalize_tokens(value)] for value in values]
+
+
+def topic_selection_vectors():
+    rng = random.Random(20260305)
+    texts = {
+        "en-friends-reunion": ["catch up with friends", "Meet up", "recently", "CATCH  UP", "friendly meeting", "unrelated words", "let's catch-up", "ｍｅｅｔ you"],
+        "de-shared-housing": ["Lärm machen", "LÄRM", "la\u0308rm", "putzen müssen", "WG-Plan", "Mitbewohner", "nichts davon", "abwarten"],
+    }
+    output = []
+    for topic_id, choices in texts.items():
+        topic = get_topic(topic_id)
+        for case in range(12):
+            items = []
+            for index in range(rng.randint(0, 14)):
+                created = NOW - timedelta(days=rng.randint(0, 2))
+                rating = rng.choice([None, None, "again", "hard", "good", "easy"])
+                review = {**ReviewState.new(created).model_dump(), "due_at": NOW + timedelta(seconds=rng.choice([-60, 0, 0, 60])), "lapse_count": rng.randint(0, 2)}
+                if rating:
+                    review.update(review_count=1, last_reviewed_at=NOW, last_rating=rating, **{f"{rating}_count": 1})
+                items.append(StudyItem.model_validate({
+                    **ITEM, "id": f"{rng.getrandbits(128):032x}", "source_language": topic.language, "text": rng.choice(choices), "normalized_text": "x",
+                    "meaning": rng.choice(["", "", topic.keywords[0], "other"]), "note": rng.choice([None, "", topic.keywords[1].upper()]),
+                    "active": True, "created_at": created, "updated_at": created, "review": review,
+                }))
+            limit = rng.randint(3, 5)
+            output.append({
+                "topic": topic_id, "limit": limit,
+                "chunks": [{
+                    "id": item.id, "text": item.text, "meaning": item.meaning, "note": item.note, "last_rating": item.review.last_rating,
+                    "review_count": item.review.review_count, "lapse_count": item.review.lapse_count,
+                    "due_at_ms": round(item.review.due_at.timestamp() * 1000), "created_at_ms": round(item.created_at.timestamp() * 1000),
+                } for item in items],
+                "expected": [item.id for item in select_topic_chunks(items, topic, limit, NOW)],
+            })
+    return output
+
+
+class OfflineTopicRepository(PostgresTopicRepository):
+    """The real cloud implementation with its database calls answered from memory."""
+
+    def __init__(self, targets):
+        super().__init__("offline", clock=lambda: NOW)
+        self.targets, self.session, self.version = targets, None, None
+
+    def _run(self, owner, key, payload, operation):
+        return operation(self)[1]
+
+    def _load(self, connection, owner, topic_id, session_id):
+        return {"topic_version": self.version}, self.session
+
+    def execute(self, sql, values):
+        if sql.startswith("SELECT text,meaning"):
+            self.row = self.targets[values[1]]
+        elif sql.startswith("INSERT INTO cloud_topic_sessions"):
+            self.version, self.session = values[3], SpeakingSession.model_validate(values[4].obj)
+        elif sql.startswith("UPDATE cloud_topic_sessions"):
+            self.session = SpeakingSession.model_validate(values[0].obj)
+        else:
+            assert sql.startswith("INSERT INTO cloud_topic_targets"), sql
+        return self
+
+    def fetchone(self):
+        return self.row
+
+
+def topic_session_vectors():
+    cases = [
+        ("en-friends-reunion", ["let's catch up", "ages"], ["Let's catch up  next time!", "LET’S CATCH UP", "recently", "nothing", "let's catch up next time!"], False),
+        ("en-friends-reunion", ["a", "!!!"], ["Let’s go", "how about\u3000lunch"], True),
+        ("en-workplace-meeting", ["trade-off"], [
+            "I am agree because of the trade-off.", "Hi am agree", "i AM agree, i am agree!", "I am agreeing", "\u0130 am agree", "\u0131 am agree", "Éi am agree", "_i am agree",
+            "I am\x1c agree", "😀I am agree😀",
+        ], False),
+        ("en-job-interview", [], ["I am agree " + str(index) for index in range(10)], False),
+        ("en-university-discussion", ["x"], ["x " + "😀" * 700, "x " + "ß" * 600, "TO SOME\u00a0EXTENT x", "x four", "provided, that"], False),
+        ("de-shared-housing", ["Großer Lärm", "stört"], ["GROSSER LÄRM stört mich.", "I am agree", "Ｐｌａｎ", "la\u0308rm"], False),
+        ("de-university-discussion", [], [], True),
+        ("de-university-discussion", ["bis zu einem gewissen Grad"], ["Das hängt davon ab.", "Bis zu einem gewissen Grad, obwohl ..."], False),
+    ]
+    output = []
+    for topic_id, texts, turns, interrupted in cases:
+        targets = {f"00000000-0000-4000-8000-{index:012x}": {"text": text, "meaning": f"m{index}"} for index, text in enumerate(texts)}
+        repository = OfflineTopicRepository(targets)
+        results = [repository.start("u", topic_id, 1, list(targets), "synthetic")]
+        for text in turns:
+            # The route hands over the validated, stripped text.
+            clean = TopicAttemptTurnRequest(user_id="u", expected_event_count=0, text=text).text
+            results.append(repository.mutate("u", topic_id, "s", 1, repository.session.event_count, "synthetic", text=clean))
+        results.append(repository.mutate("u", topic_id, "s", 1, repository.session.event_count, "synthetic", finish=True, interrupted=interrupted))
+        for result in results:
+            del result["state"]["session_id"]
+        final = results[-1]
+        output.append({
+            "topic": topic_id, "targets": [{"study_item_id": key, **value} for key, value in targets.items()], "texts": turns, "interrupted": interrupted,
+            "states": [result["state"] for result in results],
+            "turns": [{key: value for key, value in turn.items() if key != "created_at"} for turn in final["turns"]],
+            "feedback": final["feedback"], "status": final["status"],
+        })
     return output
 
 
@@ -373,6 +517,8 @@ fixture = {
     "casefold": casefold_vectors(), "unescape": unescape_vectors(), "rounding": rounding,
     "identity": identity_vectors(), "scheduler": scheduler_vectors(),
     "grounding": grounding_vectors(), "validation": validation_vectors(),
+    "topicCatalog": topic_catalog_vectors(), "topicWords": topic_word_vectors(),
+    "topicSelection": topic_selection_vectors(), "topicSession": topic_session_vectors(),
 }
 # ASCII-only output with one vector per line keeps diffs reviewable and encoding-proof.
 parts = [

@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 
-const MIGRATION = readFileSync(join(import.meta.dirname, '../../migrations/0001_init.sql'), 'utf8')
+const MIGRATIONS = join(import.meta.dirname, '../../migrations')
+/** Every migration in the order Wrangler applies them. */
+export const migrations = readdirSync(MIGRATIONS).sort().map((name) => readFileSync(join(MIGRATIONS, name), 'utf8'))
 
 // developers.cloudflare.com/d1/platform/limits, and the stricter 50 queries the task sets.
 const MAX_QUERIES = 50
@@ -35,7 +37,7 @@ class Statement {
 }
 
 /**
- * D1 test double: the real migration and the real SQL run on real SQLite. It
+ * D1 test double: the real migrations and the real SQL run on real SQLite. It
  * adds D1's limits, error wrapping and batch transactions. Every statement is
  * counted, including those inside a batch (D1 itself counts a batch as one).
  */
@@ -48,7 +50,7 @@ export class FakeD1 {
   private interleave: { skip: number; action: () => unknown } | null = null
 
   constructor() {
-    this.sqlite.exec(MIGRATION)
+    for (const migration of migrations) this.sqlite.exec(migration)
   }
 
   beginInvocation(): void {

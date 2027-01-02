@@ -1,4 +1,4 @@
-/** Request models, ported from backend/services/schemas/{study_bank,review,ai_chunks}.py. */
+/** Request models, ported from backend/services/schemas/{study_bank,review,ai_chunks,topics}.py. */
 import { codePointLength } from './python-text'
 import type { Provenance } from './types'
 import { type Parser, boolean, list, literal, nullable, number, object, optional, required, text, union } from './validate'
@@ -146,7 +146,42 @@ export const proposedChunk = object({
   evidence_segment_id: required(text(1, 64)),
 })
 
+// -------------------------------------------------- backend/services/schemas/topics.py
+
+export const topicsQuery = {
+  language: listQuery.language,
+  level: optional(nullable(literal('B1', 'B2', 'C1')), null),
+}
+
+export const topicPreviewRequest = object({ target_limit: optional(count(3, 5), 5) }, { ignored })
+
+const topicWrite = {
+  topic_version: optional(count(1), 1),
+  // FastAPI makes the key optional for the local mode; its cloud mode answers 422 without one.
+  idempotency_key: required(text(8, 128)),
+}
+
+export const topicStartRequest = object({
+  target_ids: optional(list(text(0, Infinity), 0, 5), []),
+  ...topicWrite,
+}, { ignored })
+
+export const topicTurnRequest = object({
+  expected_event_count: required(count(0)),
+  text: required(text(1, 2_000)),
+  ...topicWrite,
+}, { ignored })
+
+export const topicFinishRequest = object({
+  expected_event_count: required(count(0)),
+  interrupted: optional(boolean, false),
+  ...topicWrite,
+}, { ignored })
+
 type Output<P> = P extends Parser<infer T> ? T : never
 export type SuggestionRequest = Output<typeof suggestionRequest>
 export type DecisionRequest = Output<typeof decisionRequest>
 export type ProposedChunk = Output<typeof proposedChunk>
+export type StartRequest = Output<typeof topicStartRequest>
+export type TurnRequest = Output<typeof topicTurnRequest>
+export type FinishRequest = Output<typeof topicFinishRequest>

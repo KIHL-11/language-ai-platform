@@ -27,7 +27,9 @@ describe('bearer token', () => {
       ['POST', `${ITEMS}/bulk`], ['PATCH', `${ITEMS}/x`], ['DELETE', `${ITEMS}/x`], ['GET', '/api/review/summary'],
       ['GET', '/api/review/queue'], ['POST', '/api/review/items/x/rate'], ['POST', '/api/ai/chunk-suggestions'],
       ['GET', '/api/ai/chunk-suggestions/x'], ['POST', '/api/ai/chunk-suggestions/x/decisions'], ['GET', '/api/unknown'],
-      ['POST', '/api/deployment'],
+      ['POST', '/api/deployment'], ['GET', '/api/topics'], ['GET', '/api/topics/x'], ['POST', '/api/topics/x/preview'],
+      ['GET', '/api/topics/x/attempts'], ['POST', '/api/topics/x/attempts'], ['GET', '/api/topics/x/attempts/y'],
+      ['POST', '/api/topics/x/attempts/y/turns'], ['POST', '/api/topics/x/attempts/y/finish'],
     ] as const) {
       expect((await h.raw(path, { method })).status, `${method} ${path}`).toBe(401)
     }
