@@ -23,7 +23,8 @@ Tests are offline: SQL runs on real SQLite (`node:sqlite`) with D1's limits adde
 any unmocked network access fails. `test/fixtures/python-vectors.json` and
 `src/html-entities.ts` are generated from the Python implementation by
 `scripts/generate_python_vectors.py`. That script only runs against a copy of `backend/`
-outside any Git worktree; its header has the commands. Its safety tests need Python 3.11
+outside any Git worktree; its header has the commands. Links and junctions in the path are
+refused, so on macOS use the resolved path (`/private/tmp`, not `/tmp`). Its safety tests need Python 3.11
 or later on `PATH`.
 
 ## Configure

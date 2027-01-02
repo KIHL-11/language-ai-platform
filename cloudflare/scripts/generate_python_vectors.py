@@ -5,7 +5,9 @@ against fake packages.
 
 Importing the backend service packages creates an empty chunk bank under
 ``backend/storage``. The script therefore refuses to import anything unless
-``services`` resolves to an explicitly named copy outside every git worktree:
+``services`` resolves to an explicitly named copy outside every git worktree.
+No part of that path may be a link or junction; where /tmp is one, as on macOS,
+use the resolved path (``cd -P /tmp && pwd``):
 
     git archive HEAD backend | tar -x -C <scratch>
     PYTHONPATH=<scratch>/backend python generate_python_vectors.py <cloudflare dir> <scratch>/backend
@@ -21,6 +23,7 @@ import html.entities
 import json
 import os
 import random
+import stat
 from datetime import datetime, timezone
 from importlib.machinery import PathFinder
 from pathlib import Path
@@ -31,8 +34,38 @@ def refuse(reason):
     sys.exit(2)
 
 
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003  # A Windows junction; Path.is_junction needs 3.12.
+
+
+def is_link(path):
+    # By type, not by comparing with realpath: 8.3 names, letter case and other
+    # reparse points such as OneDrive placeholders are not links.
+    info = os.lstat(path)
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == IO_REPARSE_TAG_MOUNT_POINT
+
+
+def refuse_linked_path(path):
+    """Check every component as written, before anything can fold ".." or resolve links."""
+    drive, rest = os.path.splitdrive(os.path.join(os.getcwd(), path))
+    rest = rest.replace(os.altsep or os.sep, os.sep)
+    if not rest.startswith(os.sep):
+        refuse("use an absolute path for the isolated backend copy")
+    current = drive + os.sep
+    for name in rest.split(os.sep):
+        if not name:
+            continue  # A trailing separator would make lstat follow the link.
+        current = os.path.join(current, name)
+        try:
+            linked = is_link(current)
+        except OSError:
+            refuse("the isolated backend copy does not exist")
+        if linked:
+            refuse(f"{current} is a link or junction; use the resolved real path instead")
+
+
 def require_isolated_services(expected):
     """Standard library only, and never imports: PathFinder just inspects sys.path."""
+    refuse_linked_path(expected)
     root = Path(os.path.realpath(expected))
     if not root.is_dir():
         refuse("the isolated backend copy does not exist")
@@ -50,9 +83,12 @@ def require_isolated_services(expected):
     if "services" in sys.modules:
         refuse("services is already imported")
     found = set()
-    for location in sys.path:
+    # Python folds ".." in sys.path at startup, so look at PYTHONPATH as written too.
+    written = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
+    for location in [*sys.path, *written]:
         spec = PathFinder.find_spec("services", [location])
         if spec is not None:
+            refuse_linked_path(location)
             # A package without __init__ has no origin and is never the backend.
             found.add(os.path.normcase(os.path.realpath(spec.origin)) if spec.origin else None)
     if found != {os.path.normcase(root / "services" / "__init__.py")}:

@@ -93,6 +93,50 @@ describe('parity vector generator', () => {
     expect(run([copy], copy)).toEqual(refused)
   })
 
+  describe('with links to an isolated copy outside any repository', () => {
+    const refusedLink = { ...refused, stderr: expect.stringContaining('use the resolved real path') }
+    let copy: string
+    let link: string
+    let parentLink: string
+    beforeEach(() => {
+      copy = fakeBackend('outside', 'copy')
+      link = join(root, 'outside', 'link')
+      parentLink = join(root, 'parent-link')
+      // A junction on Windows (no privileges needed), a symbolic link elsewhere.
+      symlinkSync(copy, link, 'junction')
+      symlinkSync(join(root, 'outside'), parentLink, 'junction')
+    })
+
+    it('refuses a root that is a link', () => {
+      expect(run([link], link)).toEqual(refusedLink)
+      expect(run([copy], link)).toEqual(refusedLink)
+      expect(run([copy], `${link}/`)).toEqual(refusedLink)
+    })
+
+    it('refuses a root below a linked parent', () => {
+      expect(run([join(parentLink, 'copy')], join(parentLink, 'copy'))).toEqual(refusedLink)
+      expect(run([copy], join(parentLink, 'copy'))).toEqual(refusedLink)
+      expect(run([copy], 'parent-link/copy')).toEqual(refusedLink)
+    })
+
+    it('refuses an import path through a link when the root is real', () => {
+      expect(run([link], copy)).toEqual(refusedLink)
+      expect(run([join(parentLink, 'copy')], copy)).toEqual(refusedLink)
+    })
+
+    it('refuses a link that ".." would hide', () => {
+      expect(run([copy], `${link}/../copy`)).toEqual(refusedLink)
+      expect(run([`${link}/../copy`], copy)).toEqual(refusedLink)
+    })
+
+    it('accepts the same copy by its real path, also relative or with ".."', () => {
+      for (const path of [copy, 'outside/copy', `${root}/outside/../outside/copy/`]) {
+        expect(run([path], path).created, path).toEqual([`outside/copy/${SENTINEL}`])
+        rmSync(join(copy, SENTINEL))
+      }
+    })
+  })
+
   it('refuses when services is missing, ambiguous or not the named copy', () => {
     const copy = fakeBackend('copy')
     const other = fakeBackend('other')
