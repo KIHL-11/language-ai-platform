@@ -45,6 +45,18 @@ export const studyCandidates: StudyCandidate[] = [
   },
 ]
 
+const germanCandidate = {
+  ...studyCandidates[0], source_language: 'de' as const, lemma: null, part_of_speech: null, example: null,
+  provenance: { ...provenance, sentence_text: 'Er ruft seine Mutter an.', sentence_translation: '他给妈妈打电话。' },
+}
+
+/** "anrufen" is a lesson word that its sentence only contains as "ruft ... an". */
+export const germanStudyCandidates: StudyCandidate[] = [
+  { ...germanCandidate, candidate_id: 'word-mutter', text: 'Mutter', normalized_text: 'mutter', meaning: '母亲' },
+  { ...germanCandidate, candidate_id: 'word-anrufen', text: 'anrufen', normalized_text: 'anrufen', meaning: '打电话', lemma: 'anrufen', part_of_speech: 'verb' },
+  { ...germanCandidate, candidate_id: 'chunk-ruft-an', kind: 'chunk', text: 'ruft an', normalized_text: 'ruft an', meaning: '打电话' },
+]
+
 export const studyItem: StudyItem = {
   id: 'study-word', user_id: '123e4567-e89b-42d3-a456-426614174000', kind: 'word',
   source_language: 'en', target_language: 'zh-CN', text: 'figuring',

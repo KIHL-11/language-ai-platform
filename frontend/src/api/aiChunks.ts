@@ -1,5 +1,4 @@
-import { apiFetch } from '../auth/client'
-import { API_BASE_URL } from './apiBase'
+import { studyFetch } from './workerFetch'
 import type { SourceLanguage } from '../types/lesson'
 import type { AiChunkBatch, CandidateDecisionResult, CandidateEdit } from '../types/aiChunks'
 
@@ -22,7 +21,7 @@ export async function generateChunkSuggestions(
   language: SourceLanguage,
   text: string,
 ): Promise<AiChunkBatch> {
-  return responseJson<AiChunkBatch>(await apiFetch(`${API_BASE_URL}/api/ai/chunk-suggestions`, {
+  return responseJson<AiChunkBatch>(await studyFetch('/api/ai/chunk-suggestions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -43,8 +42,8 @@ export async function decideChunkSuggestion(
   action: 'accept' | 'edit_and_accept' | 'reject',
   edit?: CandidateEdit,
 ): Promise<CandidateDecisionResult> {
-  return responseJson<CandidateDecisionResult>(await apiFetch(
-    `${API_BASE_URL}/api/ai/chunk-suggestions/${encodeURIComponent(batchId)}/decisions`,
+  return responseJson<CandidateDecisionResult>(await studyFetch(
+    `/api/ai/chunk-suggestions/${encodeURIComponent(batchId)}/decisions`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

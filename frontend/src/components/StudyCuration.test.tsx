@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LEARNER_ID_STORAGE_KEY } from '../session/learnerSession'
 import { libraryItem } from '../testFixtures/libraryItem'
-import { studyCandidates, studyItem } from '../testFixtures/studyBank'
+import { germanStudyCandidates, studyCandidates, studyItem } from '../testFixtures/studyBank'
 import StudyCuration from './StudyCuration'
 
 
@@ -95,6 +95,30 @@ describe('Study curation', () => {
     await waitFor(() => expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1))
     const request = fetchMock.mock.calls.find(([, options]) => options?.method === 'POST')
     expect(JSON.parse(String(request?.[1]?.body)).items).toHaveLength(1)
+  })
+
+  it('saves a selection with a separable verb in one request and marks all of it as saved', async () => {
+    const user = userEvent.setup()
+    fetchMock.mockImplementation((_url: string, options?: RequestInit) => Promise.resolve(response(options?.method === 'POST'
+      ? { items: JSON.parse(String(options.body)).items.map((item: object, index: number) => ({
+        ...studyItem, ...item, id: `saved-${index}`, normalized_text: germanStudyCandidates[index].normalized_text,
+      })), created: 3 }
+      : { candidates: germanStudyCandidates })))
+    render(<StudyCuration item={libraryItem} onBack={vi.fn()} />)
+    await user.click(await screen.findByLabelText('Select Mutter'))
+    await user.click(screen.getByLabelText('Select anrufen'))
+    await user.click(screen.getByRole('button', { name: 'Chunks' }))
+    await user.click(screen.getByLabelText('Select ruft an'))
+    await user.click(screen.getByRole('button', { name: 'Save Selected (3)' }))
+
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Words' }))
+    expect(screen.getAllByText('Saved')).toHaveLength(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    const posts = fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(String(posts[0][1].body)).items).toMatchObject(germanStudyCandidates.map(({ kind, text, lemma, provenance }) => (
+      { kind, text, lemma, provenance: [provenance] })))
   })
 
   it('shows a contained error when candidate loading fails', async () => {

@@ -1,4 +1,5 @@
 import AIConnections from './components/AIConnections'
+import StudyWorkerAccess, { StudyWorkerGate } from './components/StudyWorkerAccess'
 import { useState } from 'react'
 
 import LessonGenerator from './pages/LessonGenerator'
@@ -11,6 +12,7 @@ import SpeakingPage from './pages/SpeakingPage'
 import TodayPage from './pages/TodayPage'
 import type { SpeakingLaunch } from './pages/SpeakingPage'
 import { getLibraryItem } from './api/library'
+import { isStudyWorkerConfigured } from './api/apiBase'
 import { createPersonalSession, savePersonalSession } from './session/personalSession'
 import type { LibraryItem } from './types/library'
 
@@ -85,6 +87,7 @@ function App() {
           </nav>
         </div>
         <AIConnections />
+        <StudyWorkerAccess />
       </header>
       {navigationError && <p role="alert" className="mx-auto mt-4 max-w-5xl px-5 text-[#8f1d14]">{navigationError}</p>}
       {view === 'today' ? (
@@ -98,11 +101,12 @@ function App() {
       ) : view === 'speaking' ? (
         <SpeakingPage key={`${speakingLaunch?.language ?? 'default'}:${speakingLaunch?.targetIds.join(',') ?? ''}`} initialLaunch={speakingLaunch} />
       ) : view === 'review' ? (
-        <DailyReviewPage onSpeak={openSpeaking} />
+        // Speaking looks its targets up in the local Study Bank, which does not know D1 cards.
+        <StudyWorkerGate><DailyReviewPage onSpeak={isStudyWorkerConfigured() ? undefined : openSpeaking} /></StudyWorkerGate>
       ) : view === 'library' ? (
         <LibraryPage onOpen={openLibraryItem} onListen={openListening} onShadowing={openShadowing} />
       ) : (
-        <StudyBankPage />
+        <StudyWorkerGate><StudyBankPage /></StudyWorkerGate>
       )}
     </div>
   )

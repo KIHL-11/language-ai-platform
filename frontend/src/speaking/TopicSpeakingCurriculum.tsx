@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { isStudyWorkerConfigured } from '../api/apiBase'
 import { finishTopicAttempt, listTopics, previewTopic, sendTopicTurn, startTopicAttempt, listTopicAttempts, getTopicAttempt } from '../api/topics'
 import type { LessonLevel, SourceLanguage } from '../types/lesson'
 import type { SpeakingTopic, TopicAttemptState, TopicFeedback, TopicPreview } from '../types/topics'
@@ -64,7 +65,7 @@ export default function TopicSpeakingCurriculum({ learnerId, onBack }: Props) {
       latest.current = value
       setState(value); setTranscript([{ role: 'agent', text: value.prompt ?? preview.topic.guided_prompts[0] }])
     } catch (caught) {
-      setError((caught as { status?: number }).status === 503
+      setError((caught as { status?: number }).status === 503 && !isStudyWorkerConfigured()
         ? 'Topic attempts are unavailable in cloud mode until owner-scoped Speaking storage is implemented.'
         : 'Topic practice could not start.')
     } finally { setBusy(false) }

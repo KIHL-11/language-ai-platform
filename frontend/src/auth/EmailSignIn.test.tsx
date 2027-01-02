@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cloudAuth } from './client'
 import { CloudSessionProvider } from './CloudSessionProvider'
 
-vi.mock('../api/apiBase', () => ({ API_BASE_URL: '' }))
+vi.mock('../api/apiBase', async (original) => ({ ...await original<object>(), API_BASE_URL: '' }))
 const json = (value: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(value), { status, headers })
 const CHALLENGE = '0b8f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
 

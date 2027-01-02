@@ -5,6 +5,7 @@ import {
   listStudyItems,
   updateStudyItem,
 } from '../api/studyBank'
+import { isStudyWorkerConfigured } from '../api/apiBase'
 import { getStudyPracticeEvidence } from '../api/integration'
 import { getSessionLearnerId } from '../auth/identity'
 import type { SourceLanguage } from '../types/lesson'
@@ -45,7 +46,8 @@ export default function StudyBankPage() {
       if (current) {
         setItems(values)
         setError(null)
-        if (cloudAuth.getSnapshot().status === 'personal') void Promise.all(values.map(async (item) => [item.id, await getStudyPracticeEvidence(learnerId, item.id)] as const))
+        // Practice evidence is keyed by local card ids, so D1 cards have none.
+        if (cloudAuth.getSnapshot().status === 'personal' && !isStudyWorkerConfigured()) void Promise.all(values.map(async (item) => [item.id, await getStudyPracticeEvidence(learnerId, item.id)] as const))
           .then((entries) => { if (current) setEvidence(Object.fromEntries(entries)) })
           .catch(() => { if (current) setEvidence({}) })
       }

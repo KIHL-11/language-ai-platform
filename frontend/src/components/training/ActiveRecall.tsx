@@ -7,6 +7,7 @@ import {
   type PracticeOutcome,
 } from '../../api/chunkMemory'
 import type { Lesson } from '../../types/lesson'
+import { LocalStudyDataNotice } from '../StudyWorkerAccess'
 
 interface ActiveRecallProps {
   lesson: Lesson
@@ -165,6 +166,7 @@ export default function ActiveRecall({
         <h2 id="active-recall-title" className="mt-1 text-2xl font-semibold text-[#18211f]">
           Recall saved language
         </h2>
+        <LocalStudyDataNotice>这里的表达来自本机旧 Study Bank，不含云端卡片。</LocalStudyDataNotice>
       </div>
 
       <div className="border-y border-[#c9d5d0] bg-white px-5 py-5 sm:px-6">

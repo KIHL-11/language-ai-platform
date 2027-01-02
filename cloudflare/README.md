@@ -1,9 +1,10 @@
 # Cloudflare Study Backend
 
 A small Cloudflare Worker with D1 for one person: Words & Chunks (Study Bank v3),
-Daily Review and the AI Chunk Organizer for pasted text. It runs next to the local
-FastAPI backend, which keeps media, transcription, lessons, Library, dictionary and
-speaking. The frontend does not use this Worker yet.
+Daily Review, the AI Chunk Organizer for pasted text and Topic Speaking. It runs next to
+the local FastAPI backend, which keeps media, transcription, lessons, Library, dictionary
+and realtime speaking. The frontend uses it only when told to, see
+[Connect the frontend](#connect-the-frontend).
 
 Status: tested offline only. It has not been deployed, and has not been run against a
 real Cloudflare account, a remote D1 database or a real LLM provider.
@@ -27,6 +28,14 @@ outside any Git worktree, named on the command line; its header has the commands
 refuses to run while `PYTHONPATH` is set, or if Python can find a `services` package
 anywhere else. Links and junctions in the path are refused, so on macOS use the resolved
 path (`/private/tmp`, not `/tmp`). Its safety tests need Python 3.11 or later on `PATH`.
+`src/topics/catalog.ts` is a copy of the Python topic catalog, and the same vectors check it.
+
+`test/frontend-contract.test.ts` sends the requests of the real modules in
+`../frontend/src/api` to the Worker. CI runs it only when `cloudflare/` changes, so run
+`npm test` here after changing those modules.
+
+Migrations are applied in order. `0002_topic_speaking.sql` adds `topic_sessions` and
+rebuilds `idempotency_records`, keeping its rows, because SQLite cannot extend a CHECK.
 
 ## Configure
 
@@ -45,6 +54,24 @@ path (`/private/tmp`, not `/tmp`). Its safety tests need Python 3.11 or later on
 
 Never put the access token in a `VITE_*` variable: those are published in the bundle.
 
+## Connect the frontend
+
+Build the frontend with `VITE_STUDY_API_BASE_URL` set to the origin of this Worker, and
+list the origin of the frontend in `ALLOWED_ORIGINS`. Use https; http works only for
+loopback addresses. Without the variable nothing changes. An invalid value is shown as an
+error and never falls back to the local backend.
+
+- Enter the token under "云端 Study Bank" at the top of the page. It stays in
+  `sessionStorage` of that tab and is sent only to this origin. A 401 discards it.
+- D1 is then the only Study Bank the app writes to. The entries that can only write to the
+  local one (saving a word from the dictionary, saving a speaking suggestion) are off.
+  Cards saved from a lesson go to D1. Cards in the local Study Bank are neither copied
+  nor shown.
+- Realtime speaking, the saved markers of the local backend and the Today page know only
+  the local Study Bank. The app hides or labels what would be misleading.
+- The local backend must still run: the app starts with its `/api/deployment` and loads
+  media, Library and lessons from it. The cloud account mode cannot be combined with this.
+
 ## API
 
 `GET /api/deployment` is public and returns `{"mode":"personal"}`. Everything else under
@@ -61,6 +88,15 @@ Never put the access token in a `VITE_*` variable: those are published in the bu
 | `POST /api/ai/chunk-suggestions` | `manual_text` only |
 | `GET /api/ai/chunk-suggestions/:batch_id` | |
 | `POST /api/ai/chunk-suggestions/:batch_id/decisions` | `accept`, `edit_and_accept`, `reject` |
+| `GET /api/topics`, `GET /api/topics/:topic_id` | `language`, `level` |
+| `POST /api/topics/:topic_id/preview` | `target_limit` 3-5 |
+| `GET /api/topics/:topic_id/attempts` | the 10 newest |
+| `POST /api/topics/:topic_id/attempts` | up to 5 `target_ids`, `idempotency_key` |
+| `GET /api/topics/:topic_id/attempts/:session_id` | |
+| `POST /api/topics/:topic_id/attempts/:session_id/turns` | `expected_event_count`, `idempotency_key` |
+| `POST /api/topics/:topic_id/attempts/:session_id/finish` | `expected_event_count`, `idempotency_key` |
+
+Topic Speaking uses fixed prompts and exact matching. It never calls a model.
 
 ## Differences from the local backend
 
@@ -69,9 +105,11 @@ Never put the access token in a `VITE_*` variable: those are published in the bu
 - `expected_revision` is mandatory for PATCH and DELETE, as in the FastAPI cloud mode.
 - The unique key includes `target_language`, as in PostgreSQL. The local JSON store
   leaves it out.
-- There is no Learning Library to check media provenance against. The Worker only checks
-  that the saved words occur in the submitted sentence, in order for chunks and
-  contiguously for words. It trusts the rest of the snapshot.
+- There is no Learning Library to check media provenance against. The Worker therefore
+  cannot verify that a word with lesson provenance comes from the analysis of that
+  sentence. It trusts what the holder of the single-user token submits, so base forms such
+  as "anrufen" for "ruft ... an" are accepted. The words of a chunk must still occur in
+  the submitted sentence, in order, with gaps allowed.
 - Saving does not sync to Chunk Memory.
 - Timestamps always have three decimals (`2026-01-01T00:00:00.000Z`).
 - 422 details have FastAPI's `type`/`loc`/`msg` but never echo the input. NUL characters
@@ -83,6 +121,9 @@ Never put the access token in a `VITE_*` variable: those are published in the bu
 - Gemini is called through its OpenAI-compatible endpoint instead of `generateContent`.
 - Groq uses `openai/gpt-oss-20b`. The backend's `llama-3.1-8b-instant` is no longer
   available to free accounts.
+- The topic catalog needs the token too. Topic attempts follow the FastAPI cloud mode:
+  every write needs an `idempotency_key`.
+- A topic or session id that cannot exist is a 404, also where FastAPI answers 422.
 
 ## Concurrency
 
@@ -92,6 +133,8 @@ violates a NOT NULL constraint when the data changed since it was read. That rol
 the whole batch. The guard covers every stored card a request relies on, including cards
 that need no change. A bulk save then reads again and retries, and answers 409 after three
 attempts. A chunk decision answers 409 at once and leaves the candidate undecided.
+A topic turn commits only if the attempt still has the expected event count, and a start
+only if its target cards are still active with the same text and meaning. The idempotency record is part of the same batch.
 
 Saving 100 new items takes 2 statements, resending 100 unchanged ones takes 2, updating
 100 takes 3 and a mix of new and changed takes 4. Very

@@ -12,6 +12,7 @@ import { useAnalysis } from '../components/useAnalysis'
 import { AnalysisPanel, Translations } from '../components/AnalysisPanel'
 import { summary, verifiedLesson, isPreview } from '../types/analysis'
 import { candidateInput, listStudyCandidates, saveStudyItems } from '../api/studyBank'
+import { studyErrorMessage } from '../api/workerFetch'
 import { createListeningController, type ListeningControllerFactory, type ListeningMediaKind } from '../listening/createController'
 import type { MediaController } from '../listening/mediaController'
 import { activeSentenceIndex, validCustomLoop, type ListeningLoop } from '../listening/timeline'
@@ -23,6 +24,7 @@ import type { StudyCandidate, StudyItem } from '../types/studyBank'
 import type { DictionarySelection } from '../types/dictionary'
 import ClickableText from '../components/ClickableText'
 import DictionaryPanel from '../components/DictionaryPanel'
+import { LocalStudyDataNotice } from '../components/StudyWorkerAccess'
 
 const CLOCK_INTERVAL_MS = 200
 const PERSIST_INTERVAL_SECONDS = 5
@@ -363,8 +365,8 @@ export default function ListeningWorkspace({
           ? { ...value, already_saved: true, study_item_id: saved.id }
           : value,
       ))
-    } catch {
-      setCandidateError('This item could not be saved. Please try again.')
+    } catch (caught) {
+      setCandidateError(studyErrorMessage(caught, 'This item could not be saved. Please try again.'))
     } finally {
       setSavingCandidate(null)
     }
@@ -442,6 +444,7 @@ export default function ListeningWorkspace({
           {!hideText && <section aria-labelledby="sentence-study-title" className="mt-5 border-y border-[#ccd6d1] bg-white p-5">
             <h2 id="sentence-study-title" className="text-lg font-semibold">Words & Chunks</h2>
             <p className="mt-2 text-sm">{verified ? '核对原句和含义后，点击 Save 确认加入 Study Bank。' : '仅经验证的真实分析可加入 Study Bank。'}</p>
+            <LocalStudyDataNotice>保存会写入云端 Study Bank。此列表不显示条目是否已在云端保存；重复保存不会产生重复条目。</LocalStudyDataNotice>
             {candidateError && <p role="alert" className="mt-3 text-sm text-[#8f1d14]">{candidateError}</p>}
             {!candidateError && sentenceCandidates.length === 0 && <p className="mt-3 text-sm text-[#66726e]">No recommended or review candidates for this sentence.</p>}
             {(['word', 'chunk'] as const).map((kind) => {

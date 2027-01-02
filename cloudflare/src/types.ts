@@ -142,3 +142,79 @@ export interface DecisionResponse {
   created: boolean
   warnings: string[]
 }
+
+export type LessonLevel = 'B1' | 'B2' | 'C1'
+
+export interface SpeakingTopic {
+  topic_id: string
+  version: number
+  language: SourceLanguage
+  level: LessonLevel
+  label: string
+  scenario: string
+  goal: string
+  learner_role: string
+  partner_role: string
+  success_criteria: { id: string; label: string; evidence_terms: string[] }[]
+  guided_prompts: string[]
+  support_expressions: string[]
+  state: 'published'
+}
+
+export interface SpeakingTarget {
+  study_item_id: string
+  text: string
+  meaning: string
+}
+
+export interface TargetUsage extends SpeakingTarget {
+  use_count: number
+  first_used_turn: number | null
+  last_used_turn: number | null
+  evidence: string[]
+}
+
+export interface TopicTurn {
+  sequence: number
+  role: 'learner' | 'agent'
+  text: string
+  created_at: string
+  provider_turn_id: null
+}
+
+export interface TopicFeedback {
+  topic_id: string
+  topic_version: number
+  completion: 'completed' | 'interrupted'
+  learner_turn_count: number
+  checkpoints: { checkpoint_id: string; label: string; observed: boolean; evidence: string | null }[]
+  target_usage: TargetUsage[]
+  corrections: { learner_text: string; corrected_text: string; short_explanation: string; category: 'grammar' }[]
+  limitations: string[]
+}
+
+export interface TopicAttemptState {
+  session_id: string
+  topic_id: string
+  topic_version: number
+  phase: 'live' | 'saved'
+  event_count: number
+  learner_turn_count: number
+  target_usage: TargetUsage[]
+  prompt: string | null
+}
+
+/** Stored as `topic_sessions.session_json`. */
+export interface TopicSession {
+  id: string
+  topic_id: string
+  topic_version: number
+  status: 'active' | 'completed' | 'interrupted'
+  event_count: number
+  learner_turn_count: number
+  started_at: string
+  ended_at: string | null
+  target_usage: TargetUsage[]
+  turns: TopicTurn[]
+  feedback: TopicFeedback | null
+}

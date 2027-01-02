@@ -5,6 +5,8 @@ import {
   listStudyCandidates,
   saveStudyItems,
 } from '../api/studyBank'
+import { studyErrorMessage } from '../api/workerFetch'
+import { LocalStudyDataNotice } from './StudyWorkerAccess'
 import { getOrCreateLearnerId } from '../session/learnerSession'
 import { verifiedLesson } from '../types/analysis'
 import type { LibraryItem } from '../types/library'
@@ -67,8 +69,8 @@ export default function StudyCuration({ item, onBack }: StudyCurationProps) {
           : candidate
       }))
       setSelected(new Set())
-    } catch {
-      setError('Selected Words & Chunks could not be saved. Please try again.')
+    } catch (caught) {
+      setError(studyErrorMessage(caught, 'Selected Words & Chunks could not be saved. Please try again.'))
     } finally {
       setSaving(false)
     }
@@ -88,6 +90,7 @@ export default function StudyCuration({ item, onBack }: StudyCurationProps) {
         ))}
       </div>
       <p className="mt-4 text-sm">{verified ? '请核对候选条目后点击 Save 或 Save Selected 确认加入 Study Bank。' : '仅经验证的真实分析可加入 Study Bank。'}</p>
+      <LocalStudyDataNotice>保存会写入云端 Study Bank。此列表不显示条目是否已在云端保存；重复保存不会产生重复条目。</LocalStudyDataNotice>
       {loading && <p role="status" className="mt-6">Loading candidates…</p>}
       {error && <p role="alert" className="mt-6 text-[#8f1d14]">{error}</p>}
       {selected.size > 0 && (

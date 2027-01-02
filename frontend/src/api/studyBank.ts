@@ -1,5 +1,6 @@
 import { apiFetch } from '../auth/client'
-import { API_BASE_URL } from './apiBase'
+import { API_BASE_URL, isStudyWorkerConfigured } from './apiBase'
+import { assertLocalStudyWriteAllowed, studyFetch } from './workerFetch'
 import type {
   StudyCandidate,
   StudyItem,
@@ -109,11 +110,15 @@ export async function listStudyCandidates(
   if (!isRecord(value) || !Array.isArray(value.candidates) || !value.candidates.every(isCandidate)) {
     throw new Error('Study candidates returned an unexpected response.')
   }
-  return value.candidates
+  // The local backend compares with the old local Study Bank, which says nothing about D1.
+  // Saving a card twice only merges its sources.
+  return isStudyWorkerConfigured()
+    ? value.candidates.map((candidate) => ({ ...candidate, already_saved: false, study_item_id: null }))
+    : value.candidates
 }
 
 export async function saveStudyItems(items: StudyItemInput[]): Promise<StudyItem[]> {
-  const value = await json(await apiFetch(`${API_BASE_URL}/api/study-bank/items/bulk`, {
+  const value = await json(await studyFetch('/api/study-bank/items/bulk', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items }),
@@ -160,6 +165,7 @@ export async function saveContextualWord(
   sentenceId: number,
   word: string,
 ): Promise<{ item: StudyItem; created: boolean }> {
+  assertLocalStudyWriteAllowed()
   const value = await json(await apiFetch(
     `${API_BASE_URL}/api/library/items/${encodeURIComponent(libraryItemId)}/study-bank/words`,
     {
@@ -191,7 +197,7 @@ export async function listStudyItems(filters: StudyListFilters): Promise<StudyIt
   if (filters.language) params.set('language', filters.language)
   if (filters.search?.trim()) params.set('search', filters.search.trim())
   const value = await json(
-    await apiFetch(`${API_BASE_URL}/api/study-bank/items?${params}`),
+    await studyFetch(`/api/study-bank/items?${params}`),
     'Loading Words & Chunks failed',
   )
   if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(isStudyItem)) {
@@ -206,8 +212,8 @@ export async function updateStudyItem(
   patch: { active?: boolean; meaning?: string; note?: string; expected_revision?: number },
 ): Promise<StudyItem> {
   const params = new URLSearchParams({ user_id: userId })
-  const value = await json(await apiFetch(
-    `${API_BASE_URL}/api/study-bank/items/${encodeURIComponent(itemId)}?${params}`,
+  const value = await json(await studyFetch(
+    `/api/study-bank/items/${encodeURIComponent(itemId)}?${params}`,
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -221,8 +227,8 @@ export async function updateStudyItem(
 export async function deleteStudyItem(userId: string, itemId: string, revision?: number): Promise<void> {
   const params = new URLSearchParams({ user_id: userId })
   if (revision) params.set('expected_revision', String(revision))
-  const response = await apiFetch(
-    `${API_BASE_URL}/api/study-bank/items/${encodeURIComponent(itemId)}?${params}`,
+  const response = await studyFetch(
+    `/api/study-bank/items/${encodeURIComponent(itemId)}?${params}`,
     { method: 'DELETE' },
   )
   if (!response.ok) throw new Error(`Deleting Study Bank item failed (${response.status}).`)

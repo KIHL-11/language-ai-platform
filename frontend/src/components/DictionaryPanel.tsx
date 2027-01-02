@@ -15,6 +15,8 @@ import {
   saveContextualWord,
   updateStudyItem,
 } from '../api/studyBank'
+import { isStudyWorkerConfigured } from '../api/apiBase'
+import { LOCAL_WRITE_DISABLED } from '../api/workerFetch'
 import { calculateDictionaryPopoverPosition, type DictionaryPopoverPosition } from '../dictionary/popoverPosition'
 import type { DictionaryLookup, DictionaryPronunciation, DictionarySelection } from '../types/dictionary'
 import type { StudyItem } from '../types/studyBank'
@@ -71,6 +73,8 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
   const panelRef = useRef<HTMLElement | null>(null)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   const headingId = useId()
+  // Saving and restoring a looked-up word only works on the local Study Bank.
+  const canSave = contextualSelection(selection) && !isStudyWorkerConfigured()
 
   const closeAndRestoreFocus = useCallback(() => {
     onClose()
@@ -107,11 +111,11 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
   }
 
   useEffect(() => {
-    if (!entry || !['found', 'ambiguous'].includes(entry.status) || !contextualSelection(selection)) return
+    if (!entry || !['found', 'ambiguous'].includes(entry.status) || !canSave) return
     const controller = new AbortController()
     loadSaveStatus(controller.signal)
     return () => controller.abort()
-  }, [entry, loadSaveStatus, selection])
+  }, [canSave, entry, loadSaveStatus])
 
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true })
@@ -224,7 +228,7 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
   }
 
   async function saveWord() {
-    if (!contextualSelection(selection) || saveState === 'saving') return
+    if (!canSave || saveState === 'saving') return
     setSaveState('saving')
     try {
       const result = await saveContextualWord(
@@ -246,7 +250,7 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
   }
 
   async function restoreWord() {
-    if (!contextualSelection(selection) || !studyItem || saveState === 'restoring') return
+    if (!canSave || !studyItem || saveState === 'restoring') return
     setSaveState('restoring')
     try {
       const restored = await updateStudyItem(selection.learnerId, studyItem.id, {
@@ -329,7 +333,8 @@ function DictionaryPanelContent({ selection, anchor, onClose, onStudyItemSaved }
       </div>
       {pronunciationError && <p role="alert" className="mt-2 text-xs text-[#8f1d14]">{pronunciationError}</p>}
 
-      {contextualSelection(selection) && <div className="mt-3 border-t border-[#dfe7e3] pt-3" aria-live="polite">
+      {contextualSelection(selection) && !canSave && <p role="note" className="mt-3 border-t border-[#dfe7e3] pt-3 text-xs text-[#8a5b00]">{LOCAL_WRITE_DISABLED}</p>}
+      {canSave && <div className="mt-3 border-t border-[#dfe7e3] pt-3" aria-live="polite">
         {saveState === 'checking' && <p role="status" className="text-xs text-[#66726e]">Checking saved status…</p>}
         {saveState === 'unsaved' && <button type="button" onClick={() => void saveWord()} className="h-9 rounded-md bg-[#176b5b] px-3 text-sm font-semibold text-white">Save Word</button>}
         {saveState === 'saving' && <button type="button" disabled className="h-9 rounded-md bg-[#9aaba5] px-3 text-sm font-semibold text-white">Saving…</button>}
